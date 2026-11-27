@@ -615,7 +615,7 @@ def run_resolver_pipeline(
                 {"badge": "T + 0.4s RETRY", "title": "ARC API 503", "detail": "3x exponential backoff"},
                 {"badge": "DLQ + ALERT", "title": "Dead-Letter Queued", "detail": "Existing schedule preserved"},
             ]
-        elif scen == "no_feasible_schedule":
+        elif scen == "no_feasible_schedule" or "No feasible schedule" in state.get("guardrail_triggered", ""):
             outcome = "HUMAN_HANDOFF_PRESERVED"
             rationale = state.get("rationale") or "No feasible CP-SAT schedule; existing schedule preserved and handed off to Service Manager."
             schedule_after = state.get("schedule_after") or state["schedule_before"]

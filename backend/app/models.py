@@ -1,22 +1,27 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field
+
+ScenarioType = Literal[
+    "bay04_standard",
+    "no_stock_sisters",
+    "outdated_inventory",
+    "duplicate_reservation",
+    "transfer_above_75",
+    "safety_critical_vip",
+    "no_feasible_schedule",
+    "arc_api_unavailable",
+    "custom_shortage",
+]
 
 
 class ResolveRequest(BaseModel):
-    ro_id: str = Field(default="RO #4821", description="Target repair order ID")
-    part_id: Optional[str] = Field(default=None, description="Override part SKU")
+    ro_id: str = Field(default="RO #4821", min_length=2, max_length=32, description="Target repair order ID")
+    part_id: Optional[str] = Field(default=None, min_length=2, max_length=32, description="Override part SKU")
     qty: int = Field(default=1, ge=1, le=10)
-    scenario: str = Field(
-        default="bay04_standard",
-        description=(
-            "One of: bay04_standard, no_stock_sisters, outdated_inventory, "
-            "duplicate_reservation, transfer_above_75, safety_critical_vip, "
-            "no_feasible_schedule, arc_api_unavailable, custom_shortage"
-        ),
-    )
-    custom_bay_id: Optional[str] = None
+    scenario: ScenarioType = Field(default="bay04_standard")
+    custom_bay_id: Optional[str] = Field(default=None, pattern=r"^BAY-\d{2}$")
     custom_duration_minutes: Optional[int] = Field(default=None, ge=30, le=480)
     custom_labour_rate: Optional[float] = Field(default=None, ge=50.0, le=500.0)
     custom_courier_fee: Optional[float] = Field(default=None, ge=0.0, le=300.0)
@@ -24,13 +29,13 @@ class ResolveRequest(BaseModel):
 
 
 class ManagerDecisionRequest(BaseModel):
-    approver_id: str = Field(default="MGR-T1-409 (K. Dutta)")
-    comment: Optional[str] = None
+    approver_id: str = Field(default="MGR-T1-409 (K. Dutta)", min_length=2, max_length=64)
+    comment: Optional[str] = Field(default=None, max_length=300)
 
 
 class CopilotRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=600)
-    ro_id: str = Field(default="RO #4821")
+    ro_id: str = Field(default="RO #4821", min_length=2, max_length=32)
 
 
 class CopilotResponse(BaseModel):

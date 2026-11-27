@@ -4,10 +4,11 @@ from contextlib import asynccontextmanager
 import csv
 import io
 import json
+import os
 from pathlib import Path
 from typing import Any, Dict, Generator
 
-from fastapi import Depends, FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -62,13 +63,45 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+DEFAULT_ORIGINS = [
+    "http://127.0.0.1:8001",
+    "http://localhost:8001",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+]
+ALLOWED_ORIGINS = [
+    o.strip()
+    for o in os.getenv("ALLOWED_ORIGINS", ",".join(DEFAULT_ORIGINS)).split(",")
+    if o.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _csv_safe(value: Any) -> str:
+    """Neutralize spreadsheet formula injection in exported CSV cells."""
+    text_val = "" if value is None else str(value)
+    if text_val and text_val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + text_val
+    return text_val
 
 
 def get_db() -> Generator[Session, None, None]:
@@ -321,17 +354,17 @@ def export_audit_logs(format: str = Query(default="csv"), db: Session = Depends(
     for a in audits:
         writer.writerow(
             [
-                a.run_id,
-                a.timestamp.isoformat(),
-                a.ro_id,
-                a.bay_id,
-                a.part_id,
-                a.scenario_type,
-                a.outcome,
+                _csv_safe(a.run_id),
+                _csv_safe(a.timestamp.isoformat()),
+                _csv_safe(a.ro_id),
+                _csv_safe(a.bay_id),
+                _csv_safe(a.part_id),
+                _csv_safe(a.scenario_type),
+                _csv_safe(a.outcome),
                 a.decision_latency_ms,
                 a.net_savings_usd,
-                a.approver_id or "",
-                a.rationale,
+                _csv_safe(a.approver_id or ""),
+                _csv_safe(a.rationale),
             ]
         )
     buf.seek(0)
@@ -342,20 +375,38 @@ def export_audit_logs(format: str = Query(default="csv"), db: Session = Depends(
     )
 
 
-@app.post("/api/locks/{lock_id}/approve")
-def approve_lock(
+def _decide_lock(
+    db: Session,
     lock_id: str,
     decision: ManagerDecisionRequest,
-    db: Session = Depends(get_db),
+    approve: bool,
 ) -> Dict[str, Any]:
+    """Idempotently transition an active or pending inventory lock."""
     lock = db.query(InventoryLock).filter(InventoryLock.id == lock_id).first()
     if not lock:
         raise HTTPException(status_code=404, detail=f"Lock {lock_id} not found")
-    lock.status = "APPROVED"
+    if lock.status not in ("PENDING_MANAGER", "ACTIVE_HOLD"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Lock {lock_id} already transitioned ({lock.status})",
+        )
+
+    if not approve:
+        inv = (
+            db.query(PartInventory)
+            .filter(PartInventory.store_id == lock.store_id, PartInventory.part_id == lock.part_id)
+            .first()
+        )
+        if inv:
+            inv.reserved_qty = max(0, inv.reserved_qty - lock.qty)
+
+    lock.status = "APPROVED" if approve else "REJECTED"
     lock.approver_id = decision.approver_id
+
     ro = db.query(RepairOrder).filter(RepairOrder.id == lock.ro_id).first()
     if ro:
-        ro.status = "RECOVERED"
+        ro.status = "RECOVERED" if approve else "ESCALATED"
+
     latest_audit = (
         db.query(AuditLog)
         .filter(AuditLog.ro_id == lock.ro_id)
@@ -363,10 +414,30 @@ def approve_lock(
         .first()
     )
     if latest_audit:
-        latest_audit.approver_id = decision.approver_id
-        latest_audit.outcome = "MANAGER_APPROVED_DISPATCH"
+        latest_audit.approver_id = (
+            decision.approver_id if approve else f"REJECTED BY {decision.approver_id}"
+        )
+        latest_audit.outcome = (
+            "MANAGER_APPROVED_DISPATCH" if approve else "MANAGER_REJECTED_HOLD"
+        )
+        if not approve:
+            latest_audit.net_savings_usd = 0.0
+
     db.commit()
-    return {"status": "APPROVED", "lock_id": lock_id, "approver_id": decision.approver_id}
+    return {
+        "status": lock.status,
+        "lock_id": lock_id,
+        "approver_id": decision.approver_id,
+    }
+
+
+@app.post("/api/locks/{lock_id}/approve")
+def approve_lock(
+    lock_id: str,
+    decision: ManagerDecisionRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    return _decide_lock(db=db, lock_id=lock_id, decision=decision, approve=True)
 
 
 @app.post("/api/locks/{lock_id}/reject")
@@ -375,33 +446,7 @@ def reject_lock(
     decision: ManagerDecisionRequest,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    lock = db.query(InventoryLock).filter(InventoryLock.id == lock_id).first()
-    if not lock:
-        raise HTTPException(status_code=404, detail=f"Lock {lock_id} not found")
-    inv = (
-        db.query(PartInventory)
-        .filter(PartInventory.store_id == lock.store_id, PartInventory.part_id == lock.part_id)
-        .first()
-    )
-    if inv and inv.reserved_qty >= lock.qty:
-        inv.reserved_qty -= lock.qty
-    lock.status = "REJECTED"
-    lock.approver_id = decision.approver_id
-    ro = db.query(RepairOrder).filter(RepairOrder.id == lock.ro_id).first()
-    if ro:
-        ro.status = "ESCALATED"
-    latest_audit = (
-        db.query(AuditLog)
-        .filter(AuditLog.ro_id == lock.ro_id)
-        .order_by(AuditLog.id.desc())
-        .first()
-    )
-    if latest_audit:
-        latest_audit.approver_id = f"REJECTED BY {decision.approver_id}"
-        latest_audit.outcome = "MANAGER_REJECTED_HOLD"
-        latest_audit.net_savings_usd = 0.0
-    db.commit()
-    return {"status": "REJECTED", "lock_id": lock_id, "approver_id": decision.approver_id}
+    return _decide_lock(db=db, lock_id=lock_id, decision=decision, approve=False)
 
 
 @app.post("/api/reset")
@@ -437,7 +482,8 @@ def calculate_economics(params: EconomicsParams) -> Dict[str, Any]:
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if FRONTEND_DIST.exists():
-    assets_dir = FRONTEND_DIST / "assets"
+    resolved_dist = FRONTEND_DIST.resolve()
+    assets_dir = resolved_dist / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
@@ -445,7 +491,12 @@ if FRONTEND_DIST.exists():
     def serve_spa(full_path: str):
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API route not found")
-        target = FRONTEND_DIST / full_path
-        if full_path and target.exists() and target.is_file():
+        target = (resolved_dist / full_path).resolve()
+        if (
+            full_path
+            and target.is_relative_to(resolved_dist)
+            and target.exists()
+            and target.is_file()
+        ):
             return FileResponse(str(target))
-        return FileResponse(str(FRONTEND_DIST / "index.html"))
+        return FileResponse(str(resolved_dist / "index.html"))

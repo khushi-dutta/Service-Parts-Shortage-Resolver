@@ -8,7 +8,6 @@ import {
   Cpu,
   Database,
   Download,
-  Lock,
   MessageSquare,
   Moon,
   Network,
@@ -143,6 +142,7 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [tick, setTick] = useState(0);
+  const [fetchedAt, setFetchedAt] = useState(Date.now());
 
   // Feature 1: Copilot Drawer
   const [copilotOpen, setCopilotOpen] = useState(false);
@@ -217,6 +217,7 @@ export default function App() {
       if (!res.ok) throw new Error(`Dashboard error ${res.status}`);
       const data = await res.json();
       setDashboard(data);
+      setFetchedAt(Date.now());
       const bay4 = data.bays?.find((b) => b.bay_number === 4);
       if (bay4) setSelectedBayDetail((prev) => prev || bay4);
     } catch (err) {
@@ -406,6 +407,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!copilotOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") setCopilotOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [copilotOpen]);
+
+  useEffect(() => {
     if (!autopilotOn) return undefined;
     triggerAutopilotTick();
     const id = setInterval(() => {
@@ -421,11 +431,15 @@ export default function App() {
 
   const activeLocks = useMemo(() => {
     if (!dashboard?.locks) return [];
+    const elapsed = Math.max(0, Math.floor((Date.now() - fetchedAt) / 1000));
     return dashboard.locks.map((lk) => ({
       ...lk,
-      live_ttl: Math.max(0, lk.ttl_remaining_seconds - (tick % 2 === 0 ? 0 : 0)),
+      live_ttl:
+        lk.status === "ACTIVE_HOLD" || lk.status === "PENDING_MANAGER"
+          ? Math.max(0, lk.ttl_remaining_seconds - elapsed)
+          : lk.ttl_remaining_seconds,
     }));
-  }, [dashboard, tick]);
+  }, [dashboard, fetchedAt, tick]);
 
   const filteredBays = useMemo(() => {
     const list = dashboard?.bays || [];
@@ -848,7 +862,10 @@ export default function App() {
                       </div>
                     </div>
                     <span className="badge badge-emerald">
-                      Net: +${resolution?.net_saved_usd?.toFixed(0) || "385"}
+                      ${resolution?.gross_recovered_usd?.toFixed(0) || "412"} − $
+                      {resolution?.courier_cost_usd?.toFixed(0) || "18"} courier − $
+                      {resolution?.swap_buffer_usd?.toFixed(0) || "9"} swap = +$
+                      {resolution?.net_saved_usd?.toFixed(0) || "385"}
                     </span>
                   </div>
 

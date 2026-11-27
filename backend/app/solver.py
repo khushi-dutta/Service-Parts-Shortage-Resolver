@@ -57,12 +57,25 @@ def solve_bay_schedule(
     blockage_hours = round(stalled_ro.duration_minutes / 60.0, 2)
     before_loss_usd = round(blockage_hours * stalled_ro.labour_rate)
 
-    if force_infeasible:
-        constraints_checked.append("solver_status=INFEASIBLE (no cert-matched backfill before 17:00)")
+    # Shift remaining horizon from 10:30 to 17:00 = 390 minutes
+    shift_remaining_minutes = 390
+    exceeds_same_day_shift = (
+        stalled_ro.same_day_sla
+        and not vip_locked
+        and (part_eta_minutes + stalled_ro.duration_minutes > shift_remaining_minutes)
+    )
+
+    if force_infeasible or exceeds_same_day_shift:
+        reason_detail = (
+            f"ETA ({part_eta_minutes}m) + repair ({stalled_ro.duration_minutes}m) exceeds remaining shift ({shift_remaining_minutes}m)."
+            if exceeds_same_day_shift
+            else "No cert-matched backfill feasible before shift end."
+        )
+        constraints_checked.append(f"solver_status=INFEASIBLE ({reason_detail})")
         return SolverOutput(
             feasible=False,
             reason=(
-                "No feasible schedule found within shift SLA and technician certifications. "
+                f"No feasible schedule found: {reason_detail} "
                 "Existing schedule preserved — human escalation triggered."
             ),
             schedule_after=[

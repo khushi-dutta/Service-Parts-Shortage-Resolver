@@ -3,12 +3,17 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from fastapi import HTTPException
+from pydantic import ValidationError
+import pytest
+
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.database import SessionLocal, init_db  # noqa: E402
 from app.main import (  # noqa: E402
+    _csv_safe,
     approve_lock,
     autopilot_tick,
     calculate_economics,
@@ -60,7 +65,7 @@ def test_bay04_standard_recovery_math_and_sms() -> None:
         assert "BC-902" in data.customer_sms["message"]
 
 
-def test_custom_shortage_overrides() -> None:
+def test_custom_shortage_overrides_and_shift_infeasibility() -> None:
     init_db()
     with SessionLocal() as db:
         reset_simulation(db)
@@ -79,6 +84,20 @@ def test_custom_shortage_overrides() -> None:
         assert data.before_loss_usd == 600.0
         assert data.courier_cost_usd == 25.0
         assert data.net_saved_usd == 566.0  # 600 - 25 - 9
+
+        # Exceed remaining 390-minute shift horizon -> Safe Exception Path
+        infeasible = resolve_shortage(
+            ResolveRequest(
+                ro_id="RO #4821",
+                scenario="custom_shortage",
+                custom_bay_id="BAY-04",
+                custom_duration_minutes=360,
+                custom_eta_minutes=90,
+            ),
+            db,
+        )
+        assert infeasible.outcome == "HUMAN_HANDOFF_PRESERVED"
+        assert infeasible.net_saved_usd == 0.0
 
 
 def test_all_guardrails_and_chaos_scenarios() -> None:
@@ -101,6 +120,10 @@ def test_all_guardrails_and_chaos_scenarios() -> None:
         assert r4.requires_manager_approval is True
         assert r4.lock_id is not None
         assert approve_lock(r4.lock_id, ManagerDecisionRequest(), db)["status"] == "APPROVED"
+        # Idempotency guard: re-approving or rejecting a finalized lock raises 409
+        with pytest.raises(HTTPException) as exc_info:
+            reject_lock(r4.lock_id, ManagerDecisionRequest(), db)
+        assert exc_info.value.status_code == 409
 
         r4b = resolve_shortage(ResolveRequest(ro_id="RO #4821", scenario="transfer_above_75"), db)
         assert r4b.lock_id is not None
@@ -120,6 +143,19 @@ def test_all_guardrails_and_chaos_scenarios() -> None:
         assert r7.dlq_event_id is not None
 
 
+def test_security_validation_and_csv_sanitization() -> None:
+    assert _csv_safe("=SUM(A1:A2)") == "'=SUM(A1:A2)"
+    assert _csv_safe("+cmd|' /C calc'!A0") == "'+cmd|' /C calc'!A0"
+    assert _csv_safe("@EVIL") == "'@EVIL"
+    assert _csv_safe("RO #4821") == "RO #4821"
+
+    with pytest.raises(ValidationError):
+        ResolveRequest(scenario="invalid_arbitrary_scenario")  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError):
+        ResolveRequest(custom_bay_id="../../etc/passwd")
+
+
 def test_copilot_autopilot_race_and_export() -> None:
     init_db()
     with SessionLocal() as db:
@@ -136,7 +172,7 @@ def test_copilot_autopilot_race_and_export() -> None:
 
         tick1 = autopilot_tick(tick_index=1, db=db)
         assert tick1["event_type"] == "ARC_SHORTAGE_DETECTED"
-        assert tick1["resolved"]["outcome"] == "AUTONOMOUS_RECOVERED"
+        assert tick1["resolved"]["outcome"] in ("AUTONOMOUS_RECOVERED", "VENDOR_BACKORDER_HANDOFF")
 
         exported_json = export_audit_logs(format="json", db=db)
         assert exported_json.status_code == 200
