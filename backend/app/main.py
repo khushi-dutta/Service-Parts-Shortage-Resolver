@@ -1,0 +1,337 @@
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+import json
+from pathlib import Path
+from typing import Any, Dict, Generator, List
+
+from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy.orm import Session
+
+from .agents import _expire_stale_locks, run_resolver_pipeline
+from .database import (
+    AuditLog,
+    DeadLetterEvent,
+    InventoryLock,
+    PartInventory,
+    RepairOrder,
+    ServiceBay,
+    SessionLocal,
+    Store,
+    Technician,
+    init_db,
+    utcnow,
+)
+from .models import EconomicsParams, ManagerDecisionRequest, ResolutionResult, ResolveRequest
+from .seed import seed_database
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    db = SessionLocal()
+    try:
+        seed_database(db)
+    finally:
+        db.close()
+    yield
+
+
+app = FastAPI(
+    title="Service Parts Shortage Resolver",
+    description="Agentic AI System for Autonomous Inventory Sourcing & Service Bay Recovery (Tekion ARC & T1)",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def get_db() -> Generator[Session, None, None]:
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@app.get("/api/health")
+def health() -> Dict[str, str]:
+    return {"status": "ok", "service": "service-parts-shortage-resolver"}
+
+
+@app.get("/api/dashboard")
+def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
+    _expire_stale_locks(db)
+    stores = db.query(Store).order_by(Store.id).all()
+    bays = db.query(ServiceBay).order_by(ServiceBay.bay_number).all()
+    techs = {t.id: t for t in db.query(Technician).all()}
+    inventory = db.query(PartInventory).order_by(PartInventory.part_id, PartInventory.store_id).all()
+    ros = db.query(RepairOrder).order_by(RepairOrder.id).all()
+    locks = db.query(InventoryLock).order_by(InventoryLock.created_at.desc()).limit(25).all()
+    audits = db.query(AuditLog).order_by(AuditLog.id.desc()).limit(20).all()
+    dlq = db.query(DeadLetterEvent).order_by(DeadLetterEvent.id.desc()).limit(10).all()
+
+    now = utcnow()
+    lock_items = []
+    for lk in locks:
+        exp = lk.expires_at
+        if exp.tzinfo is None:
+            from datetime import timezone
+            exp = exp.replace(tzinfo=timezone.utc)
+        ttl_remaining = max(0, int((exp - now).total_seconds()))
+        lock_items.append(
+            {
+                "id": lk.id,
+                "ro_id": lk.ro_id,
+                "store_id": lk.store_id,
+                "part_id": lk.part_id,
+                "qty": lk.qty,
+                "courier_fee": lk.courier_fee,
+                "eta_minutes": lk.eta_minutes,
+                "status": lk.status,
+                "requires_manager": lk.requires_manager,
+                "approver_id": lk.approver_id,
+                "ttl_remaining_seconds": ttl_remaining,
+                "created_at": lk.created_at.isoformat(),
+            }
+        )
+
+    total_saved = round(sum(a.net_savings_usd for a in db.query(AuditLog).all()), 2)
+
+    return {
+        "stores": [
+            {
+                "id": s.id,
+                "name": s.name,
+                "code": s.code,
+                "is_primary": s.is_primary,
+                "distance_miles": s.distance_miles,
+                "courier_fee": s.courier_fee,
+                "eta_minutes": s.eta_minutes,
+                "city": s.city,
+            }
+            for s in stores
+        ],
+        "bays": [
+            {
+                "id": b.id,
+                "bay_number": b.bay_number,
+                "label": b.label,
+                "lift_type": b.lift_type,
+                "status": b.status,
+                "current_ro_id": b.current_ro_id,
+                "technician": {
+                    "id": techs[b.assigned_tech_id].id,
+                    "name": techs[b.assigned_tech_id].name,
+                    "certifications": techs[b.assigned_tech_id].certifications.split(","),
+                }
+                if b.assigned_tech_id in techs
+                else None,
+            }
+            for b in bays
+        ],
+        "inventory": [
+            {
+                "id": inv.id,
+                "store_id": inv.store_id,
+                "part_id": inv.part_id,
+                "part_name": inv.part_name,
+                "cached_qty": inv.cached_qty,
+                "live_qty": inv.live_qty,
+                "reserved_qty": inv.reserved_qty,
+                "available_qty": max(0, inv.live_qty - inv.reserved_qty),
+                "unit_cost": inv.unit_cost,
+                "safety_critical": inv.safety_critical,
+            }
+            for inv in inventory
+        ],
+        "repair_orders": [
+            {
+                "id": r.id,
+                "bay_id": r.bay_id,
+                "vehicle": r.vehicle,
+                "customer_name": r.customer_name,
+                "required_part_id": r.required_part_id,
+                "required_qty": r.required_qty,
+                "required_cert": r.required_cert,
+                "duration_minutes": r.duration_minutes,
+                "scheduled_window": r.scheduled_window,
+                "priority": r.priority,
+                "same_day_sla": r.same_day_sla,
+                "status": r.status,
+                "labour_rate": r.labour_rate,
+                "notes": r.notes,
+            }
+            for r in ros
+        ],
+        "locks": lock_items,
+        "audit_logs": [
+            {
+                "id": a.id,
+                "run_id": a.run_id,
+                "timestamp": a.timestamp.isoformat(),
+                "ro_id": a.ro_id,
+                "bay_id": a.bay_id,
+                "part_id": a.part_id,
+                "scenario_type": a.scenario_type,
+                "outcome": a.outcome,
+                "decision_latency_ms": a.decision_latency_ms,
+                "net_savings_usd": a.net_savings_usd,
+                "gross_recovered_usd": a.gross_recovered_usd,
+                "courier_cost_usd": a.courier_cost_usd,
+                "swap_buffer_usd": a.swap_buffer_usd,
+                "approver_id": a.approver_id,
+                "constraints_checked": json.loads(a.constraints_checked),
+                "rationale": a.rationale,
+            }
+            for a in audits
+        ],
+        "dead_letter_queue": [
+            {
+                "id": d.id,
+                "run_id": d.run_id,
+                "ro_id": d.ro_id,
+                "endpoint": d.endpoint,
+                "attempts": d.attempts,
+                "error_message": d.error_message,
+                "alert_dispatched": d.alert_dispatched,
+                "created_at": d.created_at.isoformat(),
+            }
+            for d in dlq
+        ],
+        "cumulative_net_saved_usd": total_saved,
+    }
+
+
+@app.post("/api/resolve", response_model=ResolutionResult)
+def resolve_shortage(req: ResolveRequest, db: Session = Depends(get_db)) -> ResolutionResult:
+    try:
+        return run_resolver_pipeline(
+            db=db,
+            ro_id=req.ro_id,
+            part_id=req.part_id,
+            qty=req.qty,
+            scenario=req.scenario,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/locks/{lock_id}/approve")
+def approve_lock(
+    lock_id: str,
+    decision: ManagerDecisionRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    lock = db.query(InventoryLock).filter(InventoryLock.id == lock_id).first()
+    if not lock:
+        raise HTTPException(status_code=404, detail=f"Lock {lock_id} not found")
+    lock.status = "APPROVED"
+    lock.approver_id = decision.approver_id
+    ro = db.query(RepairOrder).filter(RepairOrder.id == lock.ro_id).first()
+    if ro:
+        ro.status = "RECOVERED"
+    latest_audit = (
+        db.query(AuditLog)
+        .filter(AuditLog.ro_id == lock.ro_id)
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    if latest_audit:
+        latest_audit.approver_id = decision.approver_id
+        latest_audit.outcome = "MANAGER_APPROVED_DISPATCH"
+    db.commit()
+    return {"status": "APPROVED", "lock_id": lock_id, "approver_id": decision.approver_id}
+
+
+@app.post("/api/locks/{lock_id}/reject")
+def reject_lock(
+    lock_id: str,
+    decision: ManagerDecisionRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    lock = db.query(InventoryLock).filter(InventoryLock.id == lock_id).first()
+    if not lock:
+        raise HTTPException(status_code=404, detail=f"Lock {lock_id} not found")
+    inv = (
+        db.query(PartInventory)
+        .filter(PartInventory.store_id == lock.store_id, PartInventory.part_id == lock.part_id)
+        .first()
+    )
+    if inv and inv.reserved_qty >= lock.qty:
+        inv.reserved_qty -= lock.qty
+    lock.status = "REJECTED"
+    lock.approver_id = decision.approver_id
+    ro = db.query(RepairOrder).filter(RepairOrder.id == lock.ro_id).first()
+    if ro:
+        ro.status = "ESCALATED"
+    latest_audit = (
+        db.query(AuditLog)
+        .filter(AuditLog.ro_id == lock.ro_id)
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    if latest_audit:
+        latest_audit.approver_id = f"REJECTED BY {decision.approver_id}"
+        latest_audit.outcome = "MANAGER_REJECTED_HOLD"
+        latest_audit.net_savings_usd = 0.0
+    db.commit()
+    return {"status": "REJECTED", "lock_id": lock_id, "approver_id": decision.approver_id}
+
+
+@app.post("/api/reset")
+def reset_simulation(db: Session = Depends(get_db)) -> Dict[str, str]:
+    seed_database(db, reset=True)
+    return {"status": "reset", "message": "Dealership 3-store state reset to Bay 04 RO #4821 baseline."}
+
+
+@app.post("/api/economics")
+def calculate_economics(params: EconomicsParams) -> Dict[str, Any]:
+    exposure_min = round(
+        params.active_bays * params.events_per_bay_min * params.avg_idle_hours * params.labour_rate
+    )
+    exposure_max = round(
+        params.active_bays * params.events_per_bay_max * params.avg_idle_hours * params.labour_rate
+    )
+    recoverable_min = round(exposure_min * params.recovery_rate_min)
+    recoverable_max = round(exposure_max * params.recovery_rate_max)
+    recoverable_mid = round((recoverable_min + recoverable_max) / 2.0)
+    return {
+        "exposure_min_usd": exposure_min,
+        "exposure_max_usd": exposure_max,
+        "recoverable_min_usd": recoverable_min,
+        "recoverable_max_usd": recoverable_max,
+        "recoverable_mid_usd": recoverable_mid,
+        "formula": (
+            f"{params.active_bays} bays x ({params.events_per_bay_min:.1f}-{params.events_per_bay_max:.1f}) "
+            f"x {params.avg_idle_hours:.1f}h x ${params.labour_rate:.0f} = "
+            f"${exposure_min/1000:.1f}K-${exposure_max/1000:.1f}K"
+        ),
+    }
+
+
+# Serve built React frontend if dist exists
+FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
+if FRONTEND_DIST.exists():
+    assets_dir = FRONTEND_DIST / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="API route not found")
+        target = FRONTEND_DIST / full_path
+        if full_path and target.exists() and target.is_file():
+            return FileResponse(str(target))
+        return FileResponse(str(FRONTEND_DIST / "index.html"))

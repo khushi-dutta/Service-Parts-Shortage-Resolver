@@ -1,0 +1,73 @@
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, Field
+
+
+class ResolveRequest(BaseModel):
+    ro_id: str = Field(default="RO #4821", description="Target repair order ID")
+    part_id: Optional[str] = Field(default=None, description="Override part SKU")
+    qty: int = Field(default=1, ge=1, le=10)
+    scenario: str = Field(
+        default="bay04_standard",
+        description=(
+            "One of: bay04_standard, no_stock_sisters, outdated_inventory, "
+            "duplicate_reservation, transfer_above_75, safety_critical_vip, "
+            "no_feasible_schedule, arc_api_unavailable"
+        ),
+    )
+
+
+class ManagerDecisionRequest(BaseModel):
+    approver_id: str = Field(default="MGR-T1-409 (K. Dutta)")
+    comment: Optional[str] = None
+
+
+class EconomicsParams(BaseModel):
+    active_bays: int = Field(default=20, ge=1, le=100)
+    events_per_bay_min: float = Field(default=2.5, ge=0.5, le=15.0)
+    events_per_bay_max: float = Field(default=4.0, ge=0.5, le=15.0)
+    avg_idle_hours: float = Field(default=2.4, ge=0.5, le=10.0)
+    labour_rate: float = Field(default=165.0, ge=50.0, le=500.0)
+    recovery_rate_min: float = Field(default=0.65, ge=0.1, le=1.0)
+    recovery_rate_max: float = Field(default=0.75, ge=0.1, le=1.0)
+
+
+class AgentStepTrace(BaseModel):
+    node: str
+    title: str
+    status: str  # COMPLETED, WARNING, ESCALATED, BLOCKED, SKIPPED
+    inputs: Dict[str, Any]
+    outputs: Dict[str, Any]
+    duration_ms: int
+    summary: str
+
+
+class ResolutionResult(BaseModel):
+    run_id: str
+    ro_id: str
+    bay_id: str
+    part_id: str
+    scenario: str
+    outcome: str
+    guardrail_triggered: str
+    decision_latency_ms: int
+    decision_latency_display: str
+    requires_manager_approval: bool
+    lock_id: Optional[str] = None
+    lock_ttl_seconds: Optional[int] = None
+    selected_store: Optional[Dict[str, Any]] = None
+    ranked_options: List[Dict[str, Any]] = []
+    before_loss_usd: float
+    gross_recovered_usd: float
+    courier_cost_usd: float
+    swap_buffer_usd: float
+    net_saved_usd: float
+    schedule_before: List[Dict[str, Any]]
+    schedule_after: List[Dict[str, Any]]
+    timeline: List[Dict[str, Any]]
+    steps: List[AgentStepTrace]
+    rationale: str
+    constraints_checked: List[str]
+    approver_id: Optional[str] = None
+    dlq_event_id: Optional[int] = None
