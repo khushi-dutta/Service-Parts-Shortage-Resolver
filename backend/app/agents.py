@@ -976,11 +976,15 @@ def run_autopilot_tick(db: Session, tick_index: int) -> Dict[str, Any]:
         }
     if cycle == 1:
         res = run_resolver_pipeline(db, "RO #4821", None, 1, "bay04_standard")
+        if res.selected_store:
+            msg = f"Auto-resolved BC-902 shortage via {res.selected_store['store_code']} in {res.decision_latency_display} (+${res.net_saved_usd:.0f} saved)."
+        else:
+            msg = f"Sister stock depleted; triggered {res.outcome} in {res.decision_latency_display} (safe fallback)."
         return {
             "event_type": "ARC_SHORTAGE_DETECTED",
             "bay_id": res.bay_id,
             "ro_id": res.ro_id,
-            "message": f"Auto-resolved BC-902 shortage via {res.selected_store['store_code']} in {res.decision_latency_display} (+${res.net_saved_usd:.0f} saved).",
+            "message": msg,
             "resolved": res.model_dump(),
         }
     if cycle == 2:
