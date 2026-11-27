@@ -8,11 +8,18 @@ import {
   Clock,
   Cpu,
   Database,
+  Layers,
   Lock,
+  Moon,
+  Network,
   Play,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Sliders,
+  Sparkles,
+  Sun,
+  TrendingUp,
   Truck,
   Wrench,
   Zap,
@@ -22,90 +29,82 @@ const GUARDRAIL_SCENARIOS = [
   {
     scenario: "bay04_standard",
     roId: "RO #4821",
-    label: "Bay 04 standard shortage (BC-902)",
-    response: "Reserve from Sister Store #3 (6.2 mi · $18 · 45m ETA) & resequence #4829/#4833",
+    label: "Bay 04 Recovery (BC-902)",
+    short: "Store #3 · $18 · 45m",
+    response: "Reserve BC-902 from Sister Store #3 & backfill #4829/#4833",
     badge: "AUTONOMOUS",
     tone: "emerald",
   },
   {
     scenario: "no_stock_sisters",
     roId: "RO #4821",
-    label: "No stock in sister stores",
-    response: "Vendor fallback quote + backorder ETA",
+    label: "No Sister Store Stock",
+    short: "Vendor OEM Quote",
+    response: "Vendor fallback quote + backorder ETA + advisor handoff",
     badge: "FALLBACK",
     tone: "slate",
   },
   {
     scenario: "outdated_inventory",
     roId: "RO #4821",
-    label: "Inventory data outdated",
-    response: "Revalidate live SKU count before reservation",
+    label: "Stale Inventory Cache",
+    short: "Live SKU Check",
+    response: "Revalidate live SKU count before placing reservation",
     badge: "REVALIDATE",
     tone: "slate",
   },
   {
     scenario: "duplicate_reservation",
     roId: "RO #4821",
-    label: "Duplicate reservation",
-    response: "Atomic inventory lock (10-min TTL hold)",
+    label: "Duplicate Booking Race",
+    short: "10m TTL Lock",
+    response: "Atomic row-level lock prevents double reservation",
     badge: "ATOMIC LOCK",
     tone: "emerald",
   },
   {
     scenario: "transfer_above_75",
     roId: "RO #4821",
-    label: "Transfer cost above $75",
-    response: "Hold dispatch; require Manager approval",
+    label: "Courier Cost > $75",
+    short: "Manager Gate",
+    response: "Hold dispatch & require Service Manager approval",
     badge: "MGR GATE",
-    tone: "crimson",
+    tone: "amber",
   },
   {
     scenario: "safety_critical_vip",
     roId: "RO #4840",
-    label: "Safety-critical / VIP repair",
-    response: "Priority escalation; bay SLA locked",
+    label: "VIP / Safety-Critical",
+    short: "Bay SLA Lock",
+    response: "Priority escalation & lock bay SLA for immediate install",
     badge: "VIP SLA",
     tone: "crimson",
   },
   {
     scenario: "no_feasible_schedule",
     roId: "RO #4821",
-    label: "No feasible schedule",
-    response: "Human intervention; schedule preserved",
+    label: "Infeasible Schedule",
+    short: "Preserve Plan",
+    response: "Safe exception path: preserve existing schedule + escalate",
     badge: "SAFE PATH",
     tone: "crimson",
   },
   {
     scenario: "arc_api_unavailable",
     roId: "RO #4821",
-    label: "ARC API unavailable",
-    response: "Exponential retry + dead-letter queue + alert",
+    label: "ARC API 503 Outage",
+    short: "Retry + DLQ",
+    response: "Exponential retry + dead-letter queue + ops alert",
     badge: "DLQ RETRY",
     tone: "crimson",
   },
 ];
 
 const STOCKOUT_CASCADE = [
-  {
-    num: "01",
-    title: "Part unavailable",
-    desc: "Required brake component missing from local stock.",
-  },
-  {
-    num: "02",
-    title: "Vehicle stuck on lift",
-    desc: "Repair halts mid-job; service bay stays occupied.",
-  },
-  {
-    num: "03",
-    title: "Manual coordination",
-    desc: "Advisors call sister stores and vendors by phone.",
-  },
-  {
-    num: "04",
-    title: "Business impact",
-    desc: "Lost billable hours, delayed appointments, lower CSI.",
-  },
+  { num: "01", title: "Part unavailable", desc: "Required component missing from local bin during repair." },
+  { num: "02", title: "Vehicle stuck on lift", desc: "Job halts mid-repair while the bay stays occupied." },
+  { num: "03", title: "Manual coordination", desc: "Advisors phone sister stores and vendors sequentially." },
+  { num: "04", title: "Fixed-ops margin loss", desc: "Lost billable hours, missed SLAs, lower CSI." },
 ];
 
 function formatCountdown(seconds) {
@@ -118,19 +117,23 @@ function formatCountdown(seconds) {
 function toneBadgeClass(tone) {
   if (tone === "emerald") return "badge badge-emerald";
   if (tone === "crimson") return "badge badge-crimson";
+  if (tone === "amber") return "badge badge-amber";
   return "badge badge-slate";
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState("console");
+  const [theme, setTheme] = useState("arc-dark");
+  const [activeView, setActiveView] = useState("console");
   const [dashboard, setDashboard] = useState(null);
   const [resolution, setResolution] = useState(null);
   const [selectedRo, setSelectedRo] = useState("RO #4821");
+  const [bayFilter, setBayFilter] = useState("ALL");
+  const [selectedBayDetail, setSelectedBayDetail] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [toast, setToast] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
   const [tick, setTick] = useState(0);
 
-  // Interactive Economics Model (Slide 2)
   const [econ, setEcon] = useState({
     active_bays: 20,
     events_per_bay_min: 2.5,
@@ -140,6 +143,17 @@ export default function App() {
     recovery_rate_min: 0.65,
     recovery_rate_max: 0.75,
   });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
+
+  const showToast = useCallback((title, detail, tone = "emerald") => {
+    setToast({ title, detail, tone });
+    setTimeout(() => {
+      setToast((prev) => (prev?.title === title ? null : prev));
+    }, 4200);
+  }, []);
 
   const econOutput = useMemo(() => {
     const expMin = Math.round(
@@ -160,6 +174,8 @@ export default function App() {
       if (!res.ok) throw new Error(`Dashboard error ${res.status}`);
       const data = await res.json();
       setDashboard(data);
+      const bay4 = data.bays?.find((b) => b.bay_number === 4);
+      if (bay4) setSelectedBayDetail((prev) => prev || bay4);
     } catch (err) {
       setErrorMsg(err.message || "Failed to connect to backend API");
     }
@@ -173,26 +189,26 @@ export default function App() {
         const res = await fetch("/api/resolve", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ro_id: roId,
-            qty: 1,
-            scenario,
-          }),
+          body: JSON.stringify({ ro_id: roId, qty: 1, scenario }),
         });
-        if (!res.ok) {
-          const detail = await res.text();
-          throw new Error(detail || `Resolve failed (${res.status})`);
-        }
+        if (!res.ok) throw new Error((await res.text()) || `Resolve failed (${res.status})`);
         const data = await res.json();
         setResolution(data);
         await fetchDashboard();
+        showToast(
+          `${data.run_id} · ${data.outcome}`,
+          data.net_saved_usd > 0
+            ? `+$${data.net_saved_usd.toFixed(0)} net saved (${data.decision_latency_display})`
+            : data.guardrail_triggered,
+          data.net_saved_usd > 0 ? "emerald" : "crimson"
+        );
       } catch (err) {
         setErrorMsg(err.message || "Resolver invocation failed");
       } finally {
         setLoading(false);
       }
     },
-    [fetchDashboard, selectedRo]
+    [fetchDashboard, selectedRo, showToast]
   );
 
   const handleReset = useCallback(async () => {
@@ -201,14 +217,15 @@ export default function App() {
     try {
       await fetch("/api/reset", { method: "POST" });
       await fetchDashboard();
-      await runScenario("bay04_standard", "RO #4821");
       setSelectedRo("RO #4821");
+      await runScenario("bay04_standard", "RO #4821");
+      showToast("Simulation Reset", "Restored 3-store network & Bay 04 RO #4821 baseline.");
     } catch (err) {
       setErrorMsg(err.message || "Reset failed");
     } finally {
       setLoading(false);
     }
-  }, [fetchDashboard, runScenario]);
+  }, [fetchDashboard, runScenario, showToast]);
 
   const handleLockDecision = async (lockId, action) => {
     setLoading(true);
@@ -235,6 +252,13 @@ export default function App() {
             }
           : prev
       );
+      showToast(
+        action === "approve" ? `Dispatch Approved (${lockId})` : `Dispatch Rejected (${lockId})`,
+        action === "approve"
+          ? "Courier released from Sister Store #3."
+          : "Atomic hold released back to inventory.",
+        action === "approve" ? "emerald" : "crimson"
+      );
     } catch (err) {
       setErrorMsg(err.message);
     } finally {
@@ -254,149 +278,154 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  const heroLatency = resolution ? resolution.decision_latency_display : "1.4s";
-  const heroEta = resolution?.selected_store
-    ? `${resolution.selected_store.eta_minutes}m`
-    : "45m";
+  const pendingApprovals = useMemo(
+    () => (dashboard?.locks || []).filter((l) => l.status === "PENDING_MANAGER").length,
+    [dashboard]
+  );
 
   const activeLocks = useMemo(() => {
     if (!dashboard?.locks) return [];
     return dashboard.locks.map((lk) => ({
       ...lk,
-      live_ttl: Math.max(0, lk.ttl_remaining_seconds - (tick % 10 === 0 ? 0 : 0)),
+      live_ttl: Math.max(0, lk.ttl_remaining_seconds - (tick % 2 === 0 ? 0 : 0)),
     }));
   }, [dashboard, tick]);
 
+  const filteredBays = useMemo(() => {
+    const list = dashboard?.bays || [];
+    if (bayFilter === "ALL") return list;
+    return list.filter((b) => b.status === bayFilter);
+  }, [dashboard, bayFilter]);
+
   const stepMap = useMemo(() => {
-    const map = {};
-    if (resolution?.steps) {
-      for (const s of resolution.steps) {
-        map[s.title] = s;
-      }
-    }
-    return map;
+    const m = {};
+    for (const s of resolution?.steps || []) m[s.title] = s;
+    return m;
   }, [resolution]);
 
   return (
-    <div className="page-shell">
-      {/* SLIDE 1 MASTHEAD */}
-      <header className="masthead">
-        <div className="container">
-          <div className="eyebrow-row">
-            <span>TEK-QUBIT: WOMEN OF IMPACT 2026 &nbsp;·&nbsp; THEME 1: AI &amp; AUTOMATION</span>
-            <span className="eyebrow-accent">BUILT FOR TEKION ARC &amp; T1</span>
+    <div className="arc-shell">
+      {/* LEFT TEKION ARC COMMAND RAIL */}
+      <aside className="arc-rail">
+        <div>
+          <div className="brand-lockup">
+            <div className="brand-mark">SR</div>
+            <div>
+              <div className="brand-name">Parts Shortage Resolver</div>
+              <div className="brand-sub">ARC · FIXED-OPS AI</div>
+            </div>
           </div>
 
-          <h1 className="hero-title">Service Parts Shortage Resolver</h1>
-
-          <div className="hero-subtitle-bar">
-            <p className="hero-subtitle">
-              AN AGENTIC AI SYSTEM FOR AUTONOMOUS INVENTORY SOURCING &amp; SERVICE BAY RECOVERY
-            </p>
-            <div className="status-pill-bar">
-              <span className="badge badge-emerald">
-                <CheckCircle2 size={12} /> CP-SAT SOLVER LIVE
+          <div className="rail-section-label">Operations</div>
+          <div className="rail-nav">
+            <button
+              className={`rail-btn ${activeView === "console" ? "active" : ""}`}
+              onClick={() => setActiveView("console")}
+            >
+              <span className="rail-btn-left">
+                <Activity size={15} /> Recovery Console
               </span>
-              <span className="badge badge-slate">
-                <Cpu size={12} /> LANGGRAPH 4-AGENT ORCHESTRATION
+              <span className="rail-count">Bay 04</span>
+            </button>
+
+            <button
+              className={`rail-btn ${activeView === "orchestration" ? "active" : ""}`}
+              onClick={() => setActiveView("orchestration")}
+            >
+              <span className="rail-btn-left">
+                <Cpu size={15} /> LangGraph &amp; Bays
               </span>
-              <span className="badge badge-crimson">
-                <Lock size={12} /> 10-MIN ATOMIC TTL LOCKS
+              <span className="rail-count">20</span>
+            </button>
+
+            <button
+              className={`rail-btn ${activeView === "guardrails" ? "active" : ""}`}
+              onClick={() => setActiveView("guardrails")}
+            >
+              <span className="rail-btn-left">
+                <ShieldAlert size={15} /> Chaos &amp; Guardrails
               </span>
-            </div>
+              <span
+                className="rail-count"
+                style={
+                  pendingApprovals > 0
+                    ? { color: "var(--amber)", borderColor: "var(--amber-border)" }
+                    : undefined
+                }
+              >
+                {pendingApprovals > 0 ? `${pendingApprovals} hold` : "8"}
+              </span>
+            </button>
+
+            <button
+              className={`rail-btn ${activeView === "economics" ? "active" : ""}`}
+              onClick={() => setActiveView("economics")}
+            >
+              <span className="rail-btn-left">
+                <TrendingUp size={15} /> Dealership ROI
+              </span>
+              <span className="rail-count">${Math.round(econOutput.recMid / 1000)}K</span>
+            </button>
           </div>
 
-          <div className="cap-strip">
-            <div className="cap-item">
-              <Activity size={17} style={{ color: "var(--ink-muted)", flexShrink: 0, marginTop: 2 }} />
-              <span>Detect parts shortages in real time before bays stall</span>
+          <div className="rail-section-label">Connected Network</div>
+          <div className="rail-status-card">
+            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <span className="pulse-dot" />
+              <strong style={{ fontSize: 12 }}>3-Store Network Live</strong>
             </div>
-            <div className="cap-item">
-              <Boxes size={17} style={{ color: "var(--slate)", flexShrink: 0, marginTop: 2 }} />
-              <span>Source parts across multi-store dealership networks</span>
+            <div style={{ fontSize: 11.5, color: "var(--ink-muted)", lineHeight: 1.5 }}>
+              Store #1 (20 Bays) · Store #2 (11.8 mi) · Store #3 (6.2 mi)
             </div>
-            <div className="cap-item">
-              <Sliders size={17} style={{ color: "var(--emerald)", flexShrink: 0, marginTop: 2 }} />
-              <span>Optimise bay schedules with deterministic constraints</span>
-            </div>
-          </div>
-
-          <div className="kpi-grid-3">
-            <div className="kpi-card">
-              <div className="kpi-value" style={{ color: "var(--emerald)" }}>
-                {heroLatency}
-              </div>
-              <div className="kpi-label">Decision &amp; schedule computation (latest run)</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-value" style={{ color: "var(--ink-primary)" }}>
-                &lt; 2.0s
-              </div>
-              <div className="kpi-label">Target automated scheduling response SLA</div>
-            </div>
-            <div className="kpi-card">
-              <div className="kpi-value" style={{ color: "var(--crimson)" }}>
-                {heroEta}
-              </div>
-              <div className="kpi-label">Physical courier transfer ETA (external)</div>
-            </div>
-          </div>
-
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              fontFamily: "var(--font-mono)",
-              fontSize: 11,
-              color: "var(--ink-muted)",
-              letterSpacing: "0.08em",
-              textTransform: "uppercase",
-              flexWrap: "wrap",
-              gap: 8,
-            }}
-          >
-            <span>TEAM POPCORN &nbsp;·&nbsp; KHUSHI DUTTA &amp; KHUSHI</span>
-            <span>
-              CUMULATIVE SESSION SAVINGS:{" "}
-              <strong style={{ color: "var(--emerald)" }}>
-                +${dashboard ? dashboard.cumulative_net_saved_usd.toFixed(0) : "385"}
-              </strong>
-            </span>
           </div>
         </div>
-      </header>
 
-      {/* STICKY CONSOLE NAV & ACTION BAR */}
-      <nav className="nav-bar">
-        <div className="container nav-inner">
-          <div className="nav-tabs">
-            <button
-              className={`nav-tab ${activeTab === "console" ? "active" : ""}`}
-              onClick={() => setActiveTab("console")}
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div className="rail-status-card">
+            <div className="meta-label">Session Net Saved</div>
+            <div
+              style={{
+                fontFamily: "var(--font-mono)",
+                fontSize: 20,
+                fontWeight: 700,
+                color: "var(--emerald)",
+              }}
             >
-              03 · Resolver Console &amp; Bay 04
-            </button>
-            <button
-              className={`nav-tab ${activeTab === "workflow" ? "active" : ""}`}
-              onClick={() => setActiveTab("workflow")}
-            >
-              02 · Multi-Agent &amp; 20 Bays
-            </button>
-            <button
-              className={`nav-tab ${activeTab === "guardrails" ? "active" : ""}`}
-              onClick={() => setActiveTab("guardrails")}
-            >
-              04 · Chaos Trigger &amp; Guardrails
-            </button>
-            <button
-              className={`nav-tab ${activeTab === "economics" ? "active" : ""}`}
-              onClick={() => setActiveTab("economics")}
-            >
-              01 · Dealership Economics
-            </button>
+              +${dashboard ? dashboard.cumulative_net_saved_usd.toFixed(0) : "385"}
+            </div>
+            <div style={{ fontSize: 11, color: "var(--ink-faint)", marginTop: 2 }}>
+              ISO/IEC 42001 audited · {dashboard?.audit_logs?.length || 1} runs
+            </div>
           </div>
 
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button
+            className="btn"
+            style={{ justifyContent: "center" }}
+            onClick={() => setTheme((t) => (t === "arc-dark" ? "editorial-light" : "arc-dark"))}
+          >
+            {theme === "arc-dark" ? <Sun size={14} /> : <Moon size={14} />}
+            {theme === "arc-dark" ? "Editorial Light Mode" : "ARC Dark Mode"}
+          </button>
+        </div>
+      </aside>
+
+      {/* MAIN WORKSPACE */}
+      <div className="arc-main">
+        {/* TOP COMMAND BAR */}
+        <header className="topbar">
+          <div className="topbar-title-wrap">
+            <div className="topbar-kicker">
+              <Sparkles size={12} /> AUTONOMOUS INVENTORY SOURCING &amp; CP-SAT BAY RECOVERY
+            </div>
+            <h1 className="topbar-title">
+              {activeView === "console" && "Service Bay Recovery Console · RO #4821"}
+              {activeView === "orchestration" && "Multi-Agent Orchestration & 20-Bay Floor"}
+              {activeView === "guardrails" && "Chaos Trigger, Atomic Locks & Audit Trail"}
+              {activeView === "economics" && "Dealership Economics & Network Scalability"}
+            </h1>
+          </div>
+
+          <div className="topbar-actions">
             <select
               className="select-input"
               value={selectedRo}
@@ -422,1226 +451,1198 @@ export default function App() {
             </button>
 
             <button className="btn" disabled={loading} onClick={handleReset}>
-              <RefreshCw size={13} /> Reset Baseline
+              <RefreshCw size={13} /> Reset
             </button>
           </div>
-        </div>
-      </nav>
+        </header>
 
-      {errorMsg && (
-        <div className="container" style={{ marginTop: 14 }}>
-          <div className="card-crimson" style={{ padding: "10px 16px", fontSize: 13 }}>
-            <strong>Notice:</strong> {errorMsg}
+        <div className="workspace-pad">
+          {errorMsg && (
+            <div className="card-crimson" style={{ marginBottom: 16, fontSize: 13 }}>
+              <strong>Notice:</strong> {errorMsg}
+            </div>
+          )}
+
+          {/* PERSISTENT TOP KPI STRIP */}
+          <div className="kpi-strip">
+            <div className="kpi-tile">
+              <div className="kpi-tile-head">
+                <span>Solver Decision Time</span>
+                <Clock size={13} style={{ color: "var(--emerald)" }} />
+              </div>
+              <div className="kpi-tile-val" style={{ color: "var(--emerald)" }}>
+                {resolution ? resolution.decision_latency_display : "0.35s"}
+              </div>
+              <div className="kpi-tile-sub">Target automated SLA: &lt; 2.0s</div>
+            </div>
+
+            <div className="kpi-tile">
+              <div className="kpi-tile-head">
+                <span>Net Recovery (Run)</span>
+                <TrendingUp size={13} style={{ color: "var(--emerald)" }} />
+              </div>
+              <div className="kpi-tile-val" style={{ color: "var(--emerald)" }}>
+                +${resolution ? resolution.net_saved_usd.toFixed(0) : "385"}
+              </div>
+              <div className="kpi-tile-sub">
+                vs. -${resolution ? resolution.before_loss_usd.toFixed(0) : "412"} manual blockage
+              </div>
+            </div>
+
+            <div className="kpi-tile">
+              <div className="kpi-tile-head">
+                <span>Courier Transfer ETA</span>
+                <Truck size={13} style={{ color: "var(--slate)" }} />
+              </div>
+              <div className="kpi-tile-val" style={{ color: "var(--slate)" }}>
+                {resolution?.selected_store ? `${resolution.selected_store.eta_minutes}m` : "N/A"}
+              </div>
+              <div className="kpi-tile-sub">
+                {resolution?.selected_store
+                  ? `${resolution.selected_store.store_code} · $${resolution.selected_store.courier_fee}`
+                  : "Vendor / Human Escalation"}
+              </div>
+            </div>
+
+            <div className="kpi-tile">
+              <div className="kpi-tile-head">
+                <span>Active Atomic Locks</span>
+                <Lock size={13} style={{ color: "var(--amber)" }} />
+              </div>
+              <div className="kpi-tile-val">
+                {activeLocks.filter((l) => l.status === "ACTIVE_HOLD" || l.status === "PENDING_MANAGER").length}
+              </div>
+              <div className="kpi-tile-sub">10-min TTL row-level reservation</div>
+            </div>
           </div>
-        </div>
-      )}
 
-      {/* MAIN CONTENT AREA */}
-      <main className="container" style={{ flex: 1 }}>
-        {/* VIEW 1: RESOLVER CONSOLE & BAY 04 SIMULATION (SLIDE 4 + LIVE PIPELINE) */}
-        {activeTab === "console" && (
-          <section className="section-block">
-            <div className="section-eyebrow">
-              <span>03 · INSIDE THE RESOLVER: LIVE OPERATIONAL SCENARIO</span>
-              <span>
-                {resolution ? `RUN ${resolution.run_id} · ${resolution.outcome}` : "INITIALIZING"}
-              </span>
-            </div>
-
-            <h2 className="section-heading">
-              Resolver Console &amp; Bay 04 Recovery Simulation ({resolution?.ro_id || "RO #4821"})
-            </h2>
-
-            {/* Top Console Banner (Slide 4 exact structure) */}
-            <div className="banner-console">
-              <div>
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    letterSpacing: "0.08em",
-                    color: "var(--crimson)",
-                    fontWeight: 600,
-                    marginBottom: 4,
-                  }}
-                >
-                  RESOLVER CONTROL CONSOLE · {resolution?.bay_id || "BAY-04"} &nbsp;|&nbsp; SHORTAGE:{" "}
-                  {resolution?.part_id || "BC-902"} (0 LOCAL)
-                </div>
-                <div style={{ fontSize: 14, color: "var(--ink-primary)", lineHeight: 1.45 }}>
-                  <strong>Action:</strong>{" "}
-                  {resolution?.selected_store ? (
-                    <>
-                      Reserve {resolution.part_id} from {resolution.selected_store.store_name} (
-                      {resolution.selected_store.distance_miles} mi · $
-                      {resolution.selected_store.courier_fee} ·{" "}
-                      {resolution.selected_store.eta_minutes}m ETA) —{" "}
-                      <strong
-                        style={{
-                          color: resolution.requires_manager_approval
-                            ? "var(--crimson)"
-                            : "var(--emerald)",
-                        }}
-                      >
-                        {resolution.requires_manager_approval
-                          ? "HOLD: MANAGER APPROVAL REQUIRED"
-                          : resolution.approver_id || "MANAGER APPROVED"}
-                      </strong>
-                    </>
-                  ) : (
-                    <span>{resolution?.rationale || "Awaiting simulation run..."}</span>
-                  )}
-                </div>
-
-                {resolution?.requires_manager_approval && resolution?.lock_id && (
-                  <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                    <button
-                      className="btn btn-primary btn-sm"
-                      onClick={() => handleLockDecision(resolution.lock_id, "approve")}
-                    >
-                      Approve Dispatch (${resolution.courier_cost_usd})
-                    </button>
-                    <button
-                      className="btn btn-danger btn-sm"
-                      onClick={() => handleLockDecision(resolution.lock_id, "reject")}
-                    >
-                      Reject &amp; Hold
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <div className="banner-meta-label">
-                  {resolution?.selected_store ? resolution.selected_store.store_code : "Sister Stock"}
-                </div>
-                <div className="banner-meta-val">
-                  {resolution?.selected_store
-                    ? `${resolution.part_id} · ${resolution.selected_store.live_avail} avail`
-                    : `${resolution?.part_id || "BC-902"} · 0 avail`}
-                </div>
-              </div>
-
-              <div>
-                <div className="banner-meta-label">Transfer / ETA</div>
-                <div className="banner-meta-val">
-                  {resolution?.selected_store
-                    ? `$${resolution.selected_store.courier_fee} · ${resolution.selected_store.eta_minutes} min`
-                    : "Vendor Quote"}
-                </div>
-              </div>
-
-              <div>
-                <div className="banner-meta-label">Original RO</div>
-                <div
-                  className="banner-meta-val"
-                  style={{
-                    color:
-                      resolution && resolution.net_saved_usd > 0
-                        ? "var(--emerald)"
-                        : "var(--crimson)",
-                  }}
-                >
-                  {resolution && resolution.net_saved_usd > 0
-                    ? "Yes (Same Day)"
-                    : "Escalated / Hold"}
-                </div>
-              </div>
-            </div>
-
-            {/* BEFORE vs AFTER Split Cards (Slide 4) */}
-            <div className="split-2">
-              <div className="card-crimson">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    letterSpacing: "0.09em",
-                    color: "var(--crimson)",
-                    fontWeight: 600,
-                  }}
-                >
-                  BEFORE · MANUAL DMS (2.5h BLOCKAGE)
-                </div>
-                <div className="big-delta" style={{ color: "var(--crimson)" }}>
-                  -${resolution ? resolution.before_loss_usd.toFixed(0) : "412"}{" "}
-                  <span style={{ fontSize: 18, fontFamily: "var(--font-mono)" }}>LOST</span>
-                </div>
-                <div
-                  style={{
-                    background: "#ffffff",
-                    border: "1px solid var(--crimson-border)",
-                    borderRadius: 6,
-                    padding: "12px 14px",
-                  }}
-                >
-                  <div
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 11,
-                      color: "var(--crimson)",
-                      fontWeight: 600,
-                      marginBottom: 4,
-                    }}
-                  >
-                    {resolution?.ro_id || "RO #4821"} · 10:30–13:00 STALLED
-                  </div>
-                  <div style={{ fontSize: 13.5, color: "var(--ink-secondary)" }}>
-                    Manual calls &amp; idle technician while bay stays blocked.
-                  </div>
-                </div>
-              </div>
-
-              <div className="card-emerald">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    letterSpacing: "0.09em",
-                    color: "var(--emerald)",
-                    fontWeight: 600,
-                  }}
-                >
-                  AFTER · RESOLVER AGENT (DECISION vs. DELIVERY)
-                </div>
-                <div className="big-delta" style={{ color: "var(--emerald)" }}>
-                  +${resolution ? resolution.net_saved_usd.toFixed(0) : "385"}{" "}
-                  <span style={{ fontSize: 18, fontFamily: "var(--font-mono)" }}>NET SAVED</span>
-                </div>
-                <div className="timeline-row">
-                  {(resolution?.timeline || []).map((item, idx) => (
-                    <div className="timeline-step" key={idx}>
-                      <div className="timeline-badge">{item.badge}</div>
-                      <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--ink-primary)" }}>
-                        {item.title}
-                      </div>
-                      <div style={{ fontSize: 11.5, color: "var(--ink-muted)", marginTop: 2 }}>
-                        {item.detail}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {/* Net Savings Math Bar */}
-            <div className="math-bar">
-              <strong>
-                NET SAVINGS MATH (${resolution?.before_loss_usd?.toFixed(0) || "412"} → $
-                {resolution?.net_saved_usd?.toFixed(0) || "385"}):
-              </strong>{" "}
-              ${resolution?.gross_recovered_usd?.toFixed(0) || "412"} recovered (2.5h × $165/h) − $
-              {resolution?.courier_cost_usd?.toFixed(0) || "18"} courier − $
-              {resolution?.swap_buffer_usd?.toFixed(0) || "9"} swap buffer ={" "}
-              <strong>${resolution?.net_saved_usd?.toFixed(0) || "385"} net.</strong>
-            </div>
-
-            {/* Quick Chaos Trigger Strip right inside Console */}
-            <div className="card" style={{ marginBottom: 18 }}>
+          {/* VIEW 1: RECOVERY CONSOLE */}
+          {activeView === "console" && (
+            <>
+              {/* Decision Action Banner */}
               <div
-                style={{
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  marginBottom: 12,
-                  flexWrap: "wrap",
-                  gap: 8,
-                }}
+                className={`action-banner ${
+                  resolution?.requires_manager_approval || resolution?.net_saved_usd === 0
+                    ? "banner-hold"
+                    : ""
+                }`}
               >
                 <div>
                   <div
                     style={{
                       fontFamily: "var(--font-mono)",
                       fontSize: 11,
-                      letterSpacing: "0.08em",
-                      color: "var(--ink-muted)",
+                      color: resolution?.requires_manager_approval
+                        ? "var(--amber)"
+                        : "var(--emerald)",
                       fontWeight: 600,
+                      marginBottom: 5,
                     }}
                   >
-                    CHAOS TRIGGER · TEST EDGE &amp; FAILURE SCENARIOS LIVE
+                    {resolution?.bay_id || "BAY-04"} &nbsp;|&nbsp; SHORTAGE:{" "}
+                    {resolution?.part_id || "BC-902"} (0 LOCAL) &nbsp;|&nbsp;{" "}
+                    {resolution?.outcome || "AUTONOMOUS_RECOVERED"}
                   </div>
-                  <div style={{ fontSize: 13, color: "var(--ink-secondary)", marginTop: 2 }}>
-                    Inject any Slide 5 edge scenario into the LangGraph + CP-SAT backend and inspect
-                    the guardrail response.
+                  <div style={{ fontSize: 14, lineHeight: 1.5, color: "var(--ink-primary)" }}>
+                    {resolution?.selected_store ? (
+                      <>
+                        Reserve <strong>{resolution.part_id}</strong> from{" "}
+                        <strong>{resolution.selected_store.store_name}</strong> (
+                        {resolution.selected_store.distance_miles} mi · $
+                        {resolution.selected_store.courier_fee} ·{" "}
+                        {resolution.selected_store.eta_minutes}m ETA) —{" "}
+                        <strong
+                          style={{
+                            color: resolution.requires_manager_approval
+                              ? "var(--amber)"
+                              : "var(--emerald)",
+                          }}
+                        >
+                          {resolution.requires_manager_approval
+                            ? "HOLD: MANAGER APPROVAL REQUIRED"
+                            : resolution.approver_id || "MANAGER APPROVED"}
+                        </strong>
+                      </>
+                    ) : (
+                      <span>{resolution?.rationale}</span>
+                    )}
+                  </div>
+
+                  {resolution?.requires_manager_approval && resolution?.lock_id && (
+                    <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        onClick={() => handleLockDecision(resolution.lock_id, "approve")}
+                      >
+                        Approve Dispatch (${resolution.courier_cost_usd})
+                      </button>
+                      <button
+                        className="btn btn-danger btn-sm"
+                        onClick={() => handleLockDecision(resolution.lock_id, "reject")}
+                      >
+                        Reject &amp; Hold
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="meta-label">Sister Stock</div>
+                  <div className="meta-val">
+                    {resolution?.selected_store
+                      ? `${resolution.part_id} · ${resolution.selected_store.live_avail} avail`
+                      : "0 avail"}
                   </div>
                 </div>
-                {resolution?.guardrail_triggered && (
-                  <span className="badge badge-slate">{resolution.guardrail_triggered}</span>
-                )}
-              </div>
 
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-                {GUARDRAIL_SCENARIOS.map((g) => (
-                  <button
-                    key={g.scenario}
-                    className={`btn btn-sm ${
-                      resolution?.scenario === g.scenario ? "btn-primary" : ""
-                    }`}
-                    disabled={loading}
-                    onClick={() => runScenario(g.scenario, g.roId)}
+                <div>
+                  <div className="meta-label">Transfer / ETA</div>
+                  <div className="meta-val">
+                    {resolution?.selected_store
+                      ? `$${resolution.selected_store.courier_fee} · ${resolution.selected_store.eta_minutes} min`
+                      : "Fallback"}
+                  </div>
+                </div>
+
+                <div>
+                  <div className="meta-label">Same-Day SLA</div>
+                  <div
+                    className="meta-val"
+                    style={{
+                      color:
+                        resolution && resolution.net_saved_usd > 0
+                          ? "var(--emerald)"
+                          : "var(--crimson)",
+                    }}
                   >
-                    <Zap size={12} /> {g.label}
-                  </button>
-                ))}
+                    {resolution && resolution.net_saved_usd > 0 ? "Preserved" : "Escalated"}
+                  </div>
+                </div>
               </div>
-            </div>
 
-            {/* Live LangGraph 4-Node Pipeline Trace + Schedule Comparison */}
-            <div className="split-2">
+              {/* Visual Bay 04 Gantt Comparison */}
+              <div className="card" style={{ marginBottom: 18 }}>
+                <div className="card-header">
+                  <div>
+                    <div className="card-eyebrow">
+                      DETERMINISTIC CP-SAT TIMELINE COMPARISON (BEFORE VS. AFTER)
+                    </div>
+                    <div style={{ fontSize: 13, color: "var(--ink-muted)", marginTop: 3 }}>
+                      Visual comparison of idle lift blockage under manual DMS vs. agentic
+                      park-and-backfill recovery.
+                    </div>
+                  </div>
+                  <span className="badge badge-emerald">
+                    Net Math: ${resolution?.gross_recovered_usd?.toFixed(0) || "412"} − $
+                    {resolution?.courier_cost_usd?.toFixed(0) || "18"} courier − $
+                    {resolution?.swap_buffer_usd?.toFixed(0) || "9"} swap = +$
+                    {resolution?.net_saved_usd?.toFixed(0) || "385"}
+                  </span>
+                </div>
+
+                <div className="gantt-wrap">
+                  <div className="gantt-axis">
+                    <span>TIMELINE</span>
+                    <span>10:30</span>
+                    <span>11:15 (ETA)</span>
+                    <span>12:00</span>
+                    <span>13:00</span>
+                    <span>14:00</span>
+                  </div>
+
+                  <div className="gantt-row">
+                    <div style={{ fontSize: 12, fontWeight: 600, color: "var(--crimson)" }}>
+                      Manual DMS
+                      <div style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-faint)" }}>
+                        -$412 lost
+                      </div>
+                    </div>
+                    <div className="gantt-track">
+                      <div className="gantt-seg seg-crimson" style={{ width: "76%" }}>
+                        {resolution?.ro_id || "RO #4821"} STALLED ON LIFT (2.5h IDLE BAY)
+                      </div>
+                      <div className="gantt-seg seg-slate" style={{ width: "24%" }}>
+                        DELAYED QUEUE
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="gantt-row">
+                    <div style={{ fontSize: 12, fontWeight: 600, color: "var(--emerald)" }}>
+                      Resolver AI
+                      <div style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-faint)" }}>
+                        +${resolution?.net_saved_usd?.toFixed(0) || "385"} saved
+                      </div>
+                    </div>
+                    <div className="gantt-track">
+                      {resolution?.net_saved_usd > 0 ? (
+                        <>
+                          <div className="gantt-seg seg-slate" style={{ width: "10%" }}>
+                            PARK
+                          </div>
+                          <div className="gantt-seg seg-emerald" style={{ width: "15%" }}>
+                            #4829
+                          </div>
+                          <div className="gantt-seg seg-emerald" style={{ width: "18%" }}>
+                            #4833
+                          </div>
+                          <div className="gantt-seg seg-amber" style={{ width: "10%" }}>
+                            ETA
+                          </div>
+                          <div className="gantt-seg seg-emerald" style={{ width: "47%" }}>
+                            {resolution?.ro_id || "RO #4821"} COMPLETED SAME DAY
+                          </div>
+                        </>
+                      ) : (
+                        <div className="gantt-seg seg-amber" style={{ width: "100%" }}>
+                          SAFE EXCEPTION PATH · EXISTING SCHEDULE PRESERVED · HUMAN ESCALATION
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Chaos Trigger Quick Grid */}
+              <div className="card" style={{ marginBottom: 18 }}>
+                <div className="card-header">
+                  <div>
+                    <div className="card-eyebrow">
+                      ONE-CLICK CHAOS TRIGGER · LIVE SCENARIO SIMULATOR
+                    </div>
+                    <div style={{ fontSize: 12.5, color: "var(--ink-muted)", marginTop: 2 }}>
+                      Inject edge cases directly into the FastAPI + LangGraph pipeline and observe
+                      deterministic guardrails.
+                    </div>
+                  </div>
+                  {resolution?.guardrail_triggered && (
+                    <span className="badge badge-slate">{resolution.guardrail_triggered}</span>
+                  )}
+                </div>
+
+                <div className="chaos-grid">
+                  {GUARDRAIL_SCENARIOS.map((g) => (
+                    <button
+                      key={g.scenario}
+                      className={`chaos-chip ${
+                        resolution?.scenario === g.scenario ? "selected" : ""
+                      }`}
+                      disabled={loading}
+                      onClick={() => runScenario(g.scenario, g.roId)}
+                    >
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          marginBottom: 4,
+                        }}
+                      >
+                        <span className={toneBadgeClass(g.tone)}>{g.badge}</span>
+                        <Zap size={12} style={{ color: "var(--ink-faint)" }} />
+                      </div>
+                      <div style={{ fontWeight: 600, fontSize: 12.5 }}>{g.label}</div>
+                      <div style={{ fontSize: 11, color: "var(--ink-muted)", marginTop: 2 }}>
+                        {g.short}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Split: Multi-Store Sourcing Network + LangGraph Execution Trace */}
+              <div className="split-12">
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">
+                      <Network size={13} style={{ verticalAlign: "middle", marginRight: 5 }} />
+                      MULTI-STORE SOURCING TOPOLOGY &amp; REVISED SLOTS
+                    </div>
+                    <span className="badge badge-slate">3-Store Geo Ranker</span>
+                  </div>
+
+                  {/* Clean SVG Network Diagram */}
+                  <div
+                    style={{
+                      background: "var(--bg-subtle)",
+                      border: "1px solid var(--border-hairline)",
+                      borderRadius: 10,
+                      padding: 12,
+                      marginBottom: 14,
+                    }}
+                  >
+                    <svg viewBox="0 0 640 155" style={{ width: "100%", height: "auto" }}>
+                      {/* Edges */}
+                      <line
+                        x1="120"
+                        y1="78"
+                        x2="340"
+                        y2="34"
+                        stroke={
+                          resolution?.selected_store?.store_id === "STORE-03"
+                            ? "var(--emerald)"
+                            : "var(--border-strong)"
+                        }
+                        strokeWidth={
+                          resolution?.selected_store?.store_id === "STORE-03" ? 3 : 1.5
+                        }
+                        strokeDasharray={
+                          resolution?.selected_store?.store_id === "STORE-03" ? "0" : "5 4"
+                        }
+                      />
+                      <line
+                        x1="120"
+                        y1="78"
+                        x2="340"
+                        y2="122"
+                        stroke={
+                          resolution?.selected_store?.store_id === "STORE-02"
+                            ? "var(--emerald)"
+                            : "var(--border-strong)"
+                        }
+                        strokeWidth="1.5"
+                        strokeDasharray="5 4"
+                      />
+                      <line
+                        x1="120"
+                        y1="78"
+                        x2="540"
+                        y2="78"
+                        stroke={
+                          resolution?.outcome === "VENDOR_BACKORDER_HANDOFF"
+                            ? "var(--crimson)"
+                            : "var(--border-hairline)"
+                        }
+                        strokeWidth={
+                          resolution?.outcome === "VENDOR_BACKORDER_HANDOFF" ? 2.5 : 1
+                        }
+                        strokeDasharray="4 4"
+                      />
+
+                      {/* Local Store #1 */}
+                      <rect
+                        x="14"
+                        y="46"
+                        width="160"
+                        height="64"
+                        rx="8"
+                        fill="var(--bg-card)"
+                        stroke="var(--ink-muted)"
+                      />
+                      <text x="26" y="70" fill="var(--ink-primary)" fontSize="12" fontWeight="700">
+                        Store #1 · Bay 04
+                      </text>
+                      <text x="26" y="88" fill="var(--crimson)" fontSize="11" fontFamily="monospace">
+                        {resolution?.part_id || "BC-902"}: 0 local
+                      </text>
+
+                      {/* Sister Store #3 */}
+                      <rect
+                        x="260"
+                        y="8"
+                        width="195"
+                        height="54"
+                        rx="8"
+                        fill={
+                          resolution?.selected_store?.store_id === "STORE-03"
+                            ? "var(--emerald-bg)"
+                            : "var(--bg-card)"
+                        }
+                        stroke={
+                          resolution?.selected_store?.store_id === "STORE-03"
+                            ? "var(--emerald)"
+                            : "var(--border-strong)"
+                        }
+                      />
+                      <text x="274" y="30" fill="var(--ink-primary)" fontSize="12" fontWeight="700">
+                        Sister Store #3 (6.2 mi)
+                      </text>
+                      <text x="274" y="48" fill="var(--emerald)" fontSize="11" fontFamily="monospace">
+                        $18 · 45m ETA · 2 avail
+                      </text>
+
+                      {/* Sister Store #2 */}
+                      <rect
+                        x="260"
+                        y="94"
+                        width="195"
+                        height="54"
+                        rx="8"
+                        fill="var(--bg-card)"
+                        stroke="var(--border-strong)"
+                      />
+                      <text x="274" y="116" fill="var(--ink-primary)" fontSize="12" fontWeight="700">
+                        Sister Store #2 (11.8 mi)
+                      </text>
+                      <text x="274" y="134" fill="var(--ink-muted)" fontSize="11" fontFamily="monospace">
+                        $29 · 65m ETA · 1 avail
+                      </text>
+
+                      {/* OEM Vendor */}
+                      <rect
+                        x="490"
+                        y="48"
+                        width="136"
+                        height="60"
+                        rx="8"
+                        fill={
+                          resolution?.outcome === "VENDOR_BACKORDER_HANDOFF"
+                            ? "var(--crimson-bg)"
+                            : "var(--bg-card)"
+                        }
+                        stroke={
+                          resolution?.outcome === "VENDOR_BACKORDER_HANDOFF"
+                            ? "var(--crimson)"
+                            : "var(--border-strong)"
+                        }
+                      />
+                      <text x="504" y="72" fill="var(--ink-primary)" fontSize="12" fontWeight="700">
+                        OEM Fallback
+                      </text>
+                      <text x="504" y="90" fill="var(--ink-muted)" fontSize="10.5" fontFamily="monospace">
+                        Next-day 09:00
+                      </text>
+                    </svg>
+                  </div>
+
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Slot</th>
+                        <th>RO</th>
+                        <th>State</th>
+                        <th>Schedule Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(resolution?.schedule_after || []).map((row, idx) => (
+                        <tr key={idx}>
+                          <td style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>{row.slot}</td>
+                          <td style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
+                            {row.ro_id}
+                          </td>
+                          <td>
+                            <span
+                              className={
+                                row.state.includes("BACKFILL") || row.state === "COMPLETED"
+                                  ? "badge badge-emerald"
+                                  : row.state.includes("HOLD") || row.state.includes("STALLED")
+                                  ? "badge badge-crimson"
+                                  : "badge badge-slate"
+                              }
+                            >
+                              {row.state}
+                            </span>
+                          </td>
+                          <td style={{ fontSize: 12.5 }}>{row.detail}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">LANGGRAPH EXECUTION TRACE</div>
+                    <span className="badge badge-emerald">
+                      {resolution?.steps?.length || 3} Nodes Executed
+                    </span>
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                    {(resolution?.steps || []).map((st, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          background: "var(--bg-subtle)",
+                          border: "1px solid var(--border-hairline)",
+                          borderRadius: 9,
+                          padding: "11px 13px",
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            marginBottom: 5,
+                          }}
+                        >
+                          <strong style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>
+                            {st.node}
+                          </strong>
+                          <span
+                            className={
+                              st.status === "COMPLETED"
+                                ? "badge badge-emerald"
+                                : st.status === "BLOCKED"
+                                ? "badge badge-crimson"
+                                : "badge badge-amber"
+                            }
+                          >
+                            {st.status} · {st.duration_ms}ms
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
+                          {st.summary}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  {resolution?.constraints_checked?.length > 0 && (
+                    <div style={{ marginTop: 14 }}>
+                      <div className="meta-label" style={{ marginBottom: 6 }}>
+                        Solver Constraints Verified
+                      </div>
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                        {resolution.constraints_checked.map((c, i) => (
+                          <span key={i} className="badge badge-slate" style={{ textTransform: "none" }}>
+                            {c}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* VIEW 2: LANGGRAPH & 20 BAYS */}
+          {activeView === "orchestration" && (
+            <>
+              <div className="pipeline-grid">
+                {[
+                  {
+                    key: "Stall Detector",
+                    eyebrow: "01 · STALL DETECTOR",
+                    inText: "RO ID, ETA, local stock",
+                    outText: "Confirmed shortage event",
+                  },
+                  {
+                    key: "Sourcing Agent",
+                    eyebrow: "02 · SOURCING AGENT",
+                    inText: "Part ID, qty, store geo",
+                    outText: "Ranked cost & ETA options",
+                  },
+                  {
+                    key: "CP-SAT Solver",
+                    eyebrow: "03 · CP-SAT SOLVER",
+                    inText: "Stock, bays, tech certs, SLA",
+                    outText: "Feasible revised schedule",
+                  },
+                  {
+                    key: "Fallback Agent",
+                    eyebrow: "04 · FALLBACK AGENT",
+                    inText: "No viable stock/schedule",
+                    outText: "Backorder & human handoff",
+                  },
+                ].map((node) => {
+                  const st = stepMap[node.key];
+                  return (
+                    <div
+                      key={node.key}
+                      className={`pipeline-card ${
+                        st?.status === "COMPLETED"
+                          ? "active-node"
+                          : st?.status === "BLOCKED" || st?.status === "ESCALATED"
+                          ? "alert-node"
+                          : ""
+                      }`}
+                    >
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                        <span className="card-eyebrow">{node.eyebrow}</span>
+                        <span className={st ? "badge badge-emerald" : "badge badge-slate"}>
+                          {st ? `${st.duration_ms}ms` : "STANDBY"}
+                        </span>
+                      </div>
+                      <div className="pipeline-io">
+                        <strong>In:</strong> {node.inText}
+                      </div>
+                      <div className="pipeline-io">
+                        <strong>Out:</strong> {node.outText}
+                      </div>
+                      {st && (
+                        <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>{st.summary}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* 20-Bay Service Floor + Inspector */}
+              <div className="split-12">
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">
+                      <Wrench size={13} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                      20-BAY DEALERSHIP FLOOR
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      {["ALL", "ACTIVE", "STALLED", "RECOVERED"].map((f) => (
+                        <button
+                          key={f}
+                          className={`btn btn-sm ${bayFilter === f ? "btn-primary" : ""}`}
+                          onClick={() => setBayFilter(f)}
+                        >
+                          {f}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="bay-grid">
+                    {filteredBays.map((bay) => (
+                      <div
+                        key={bay.id}
+                        className={[
+                          "bay-tile",
+                          bay.status === "STALLED"
+                            ? "bay-stalled"
+                            : bay.status === "RECOVERED"
+                            ? "bay-recovered"
+                            : "",
+                          selectedBayDetail?.id === bay.id ? "bay-selected" : "",
+                        ].join(" ")}
+                        onClick={() => setSelectedBayDetail(bay)}
+                      >
+                        <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                          <strong style={{ fontFamily: "var(--font-mono)" }}>{bay.label}</strong>
+                          <span
+                            style={{
+                              fontFamily: "var(--font-mono)",
+                              fontSize: 10,
+                              color:
+                                bay.status === "STALLED"
+                                  ? "var(--crimson)"
+                                  : bay.status === "RECOVERED"
+                                  ? "var(--emerald)"
+                                  : "var(--ink-faint)",
+                              fontWeight: 700,
+                            }}
+                          >
+                            {bay.status}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 11.5 }}>{bay.current_ro_id}</div>
+                        <div style={{ fontSize: 10.5, color: "var(--ink-faint)", marginTop: 2 }}>
+                          {bay.technician?.name}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">BAY INSPECTOR</div>
+                    <span className="badge badge-slate">
+                      {selectedBayDetail?.label || "Bay 04"}
+                    </span>
+                  </div>
+                  {selectedBayDetail ? (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      <div>
+                        <div className="meta-label">Assigned Repair Order</div>
+                        <div className="meta-val">{selectedBayDetail.current_ro_id}</div>
+                      </div>
+                      <div>
+                        <div className="meta-label">Lift Hardware</div>
+                        <div style={{ fontSize: 13.5 }}>{selectedBayDetail.lift_type}</div>
+                      </div>
+                      <div>
+                        <div className="meta-label">Technician &amp; Certifications</div>
+                        <div style={{ fontSize: 13.5, marginBottom: 6 }}>
+                          {selectedBayDetail.technician?.name}
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                          {(selectedBayDetail.technician?.certifications || []).map((cert) => (
+                            <span key={cert} className="badge badge-emerald">
+                              {cert}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      {(selectedBayDetail.bay_number === 4 || selectedBayDetail.bay_number === 7) && (
+                        <button
+                          className="btn btn-primary"
+                          onClick={() => {
+                            const targetRo =
+                              selectedBayDetail.bay_number === 7 ? "RO #4840" : "RO #4821";
+                            setSelectedRo(targetRo);
+                            setActiveView("console");
+                            runScenario(
+                              selectedBayDetail.bay_number === 7
+                                ? "safety_critical_vip"
+                                : "bay04_standard",
+                              targetRo
+                            );
+                          }}
+                        >
+                          <Play size={13} /> Simulate Recovery on {selectedBayDetail.label}
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>
+                      Click any bay tile to inspect certifications and active repair order.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 3-Store Inventory Matrix */}
               <div className="card">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    letterSpacing: "0.08em",
-                    color: "var(--ink-muted)",
-                    fontWeight: 600,
-                    marginBottom: 12,
-                  }}
-                >
-                  CP-SAT REVISED BAY SCHEDULE (DETERMINISTIC SLOTS)
+                <div className="card-header">
+                  <div className="card-eyebrow">
+                    <Database size={13} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                    3-STORE NETWORK INVENTORY MATRIX
+                  </div>
                 </div>
                 <table className="data-table">
                   <thead>
                     <tr>
-                      <th>Time Slot</th>
-                      <th>RO</th>
-                      <th>State</th>
-                      <th>Solver Allocation</th>
+                      <th>Part SKU</th>
+                      <th>Description</th>
+                      <th>Store</th>
+                      <th>Cached</th>
+                      <th>Live</th>
+                      <th>Reserved</th>
+                      <th>Available</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(resolution?.schedule_after || []).map((row, idx) => (
-                      <tr key={idx}>
-                        <td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{row.slot}</td>
-                        <td style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                          {row.ro_id}
+                    {(dashboard?.inventory || []).map((inv) => (
+                      <tr key={inv.id}>
+                        <td style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                          {inv.part_id}
                         </td>
+                        <td>
+                          {inv.part_name}{" "}
+                          {inv.safety_critical && (
+                            <span className="badge badge-crimson" style={{ marginLeft: 6 }}>
+                              SAFETY
+                            </span>
+                          )}
+                        </td>
+                        <td style={{ fontFamily: "var(--font-mono)" }}>{inv.store_id}</td>
+                        <td style={{ fontFamily: "var(--font-mono)" }}>{inv.cached_qty}</td>
+                        <td style={{ fontFamily: "var(--font-mono)" }}>{inv.live_qty}</td>
+                        <td style={{ fontFamily: "var(--font-mono)" }}>{inv.reserved_qty}</td>
                         <td>
                           <span
                             className={
-                              row.state.includes("BACKFILL") || row.state === "COMPLETED"
-                                ? "badge badge-emerald"
-                                : row.state.includes("HOLD") || row.state.includes("STALLED")
-                                ? "badge badge-crimson"
-                                : "badge badge-slate"
+                              inv.available_qty > 0 ? "badge badge-emerald" : "badge badge-crimson"
                             }
                           >
-                            {row.state}
+                            {inv.available_qty} avail
                           </span>
                         </td>
-                        <td style={{ fontSize: 12.5 }}>{row.detail}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+
+          {/* VIEW 3: GUARDRAILS, LOCKS & ISO/IEC 42001 AUDIT */}
+          {activeView === "guardrails" && (
+            <>
+              <div className="card" style={{ marginBottom: 18 }}>
+                <div className="card-header">
+                  <div className="card-eyebrow">
+                    ENTERPRISE FAILURE HANDLING &amp; GUARDRAIL MATRIX
+                  </div>
+                  <span className="badge badge-slate">Live Chaos Injection</span>
+                </div>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Failure / Edge Scenario</th>
+                      <th>Automated System Response</th>
+                      <th>Guardrail</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {GUARDRAIL_SCENARIOS.map((g) => (
+                      <tr key={g.scenario}>
+                        <td style={{ fontWeight: 600, color: "var(--ink-primary)" }}>{g.label}</td>
+                        <td>{g.response}</td>
+                        <td>
+                          <span className={toneBadgeClass(g.tone)}>{g.badge}</span>
+                        </td>
+                        <td>
+                          <button
+                            className="btn btn-sm"
+                            disabled={loading}
+                            onClick={() => runScenario(g.scenario, g.roId)}
+                          >
+                            <Zap size={12} /> Trigger
+                          </button>
+                        </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
 
-              <div className="card">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    letterSpacing: "0.08em",
-                    color: "var(--ink-muted)",
-                    fontWeight: 600,
-                    marginBottom: 12,
-                  }}
-                >
-                  LANGGRAPH EXECUTION TRACE &amp; CONSTRAINTS
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-                  {(resolution?.steps || []).map((st, idx) => (
-                    <div
-                      key={idx}
-                      style={{
-                        border: "1px solid var(--border-hairline)",
-                        borderRadius: 6,
-                        padding: "10px 12px",
-                        background: "var(--bg-subtle)",
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          marginBottom: 4,
-                        }}
-                      >
-                        <span
-                          style={{
-                            fontFamily: "var(--font-mono)",
-                            fontSize: 11,
-                            fontWeight: 600,
-                          }}
-                        >
-                          {st.node}
-                        </span>
-                        <span
-                          className={
-                            st.status === "COMPLETED"
-                              ? "badge badge-emerald"
-                              : st.status === "BLOCKED" || st.status === "ESCALATED"
-                              ? "badge badge-crimson"
-                              : "badge badge-slate"
-                          }
-                        >
-                          {st.status} · {st.duration_ms}ms
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-                        {st.summary}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* VIEW 2: MULTI-AGENT WORKFLOW & 20-BAY SERVICE FLOOR (SLIDE 3) */}
-        {activeTab === "workflow" && (
-          <section className="section-block">
-            <div className="section-eyebrow">
-              <span>02 · SYSTEM WORKFLOW &amp; ARCHITECTURE</span>
-              <span>STACK: FASTAPI · LANGGRAPH · CP-SAT · SQLITE/POSTGRES · REACT</span>
-            </div>
-
-            <h2 className="section-heading">
-              Multi-Agent Orchestration with Deterministic CP-SAT Core
-            </h2>
-
-            {/* 4-Stage Pipeline matching Slide 3 */}
-            <div className="pipeline-grid">
-              {[
-                {
-                  key: "Stall Detector",
-                  eyebrow: "01 · STALL DETECTOR",
-                  cls: "card-slate",
-                  accent: "var(--slate)",
-                  inText: "RO ID, ETA, local stock",
-                  outText: "Confirmed shortage event",
-                },
-                {
-                  key: "Sourcing Agent",
-                  eyebrow: "02 · SOURCING AGENT",
-                  cls: "card-slate",
-                  accent: "var(--slate)",
-                  inText: "Part ID, qty, store geo",
-                  outText: "Ranked cost & ETA options",
-                },
-                {
-                  key: "CP-SAT Solver",
-                  eyebrow: "03 · CP-SAT SOLVER",
-                  cls: "card-emerald",
-                  accent: "var(--emerald)",
-                  inText: "Stock, bays, tech certs, SLA",
-                  outText: "Feasible revised schedule",
-                },
-                {
-                  key: "Fallback Agent",
-                  eyebrow: "04 · FALLBACK AGENT",
-                  cls: "card-crimson",
-                  accent: "var(--crimson)",
-                  inText: "No viable stock/schedule",
-                  outText: "Backorder & human handoff",
-                },
-              ].map((node) => {
-                const liveStep = stepMap[node.key];
-                return (
-                  <div className={`pipeline-node ${node.cls}`} key={node.key}>
-                    <div
-                      style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                      }}
-                    >
-                      <span
-                        style={{
-                          fontFamily: "var(--font-mono)",
-                          fontSize: 11,
-                          fontWeight: 600,
-                          color: node.accent,
-                        }}
-                      >
-                        {node.eyebrow}
-                      </span>
-                      {liveStep && (
-                        <span className="badge badge-emerald" style={{ fontSize: 9.5 }}>
-                          {liveStep.duration_ms}ms
-                        </span>
-                      )}
-                    </div>
-                    <div className="pipeline-io">
-                      <strong>In:</strong> {node.inText}
-                    </div>
-                    <div className="pipeline-io" style={{ color: node.accent }}>
-                      <strong>Out:</strong> {node.outText}
-                    </div>
-                    {liveStep && (
-                      <div style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
-                        {liveStep.summary}
-                      </div>
-                    )}
+              <div className="split-2">
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">ATOMIC INVENTORY LOCKS (10-MIN TTL)</div>
                   </div>
-                );
-              })}
-            </div>
-
-            {/* Atomic Reservation & Safe Exception Callouts (Slide 3 bottom) */}
-            <div className="split-2">
-              <div className="card-emerald">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: "var(--emerald)",
-                    marginBottom: 6,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                  }}
-                >
-                  <Lock size={13} /> ATOMIC INVENTORY RESERVATION
-                </div>
-                <div style={{ fontSize: 13.5, color: "var(--ink-secondary)" }}>
-                  Transactional row-level locking with 10-minute TTL prevents duplicate reservations
-                  across sister stores.
-                </div>
-              </div>
-              <div className="card-crimson">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: "var(--crimson)",
-                    marginBottom: 6,
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 6,
-                  }}
-                >
-                  <ShieldAlert size={13} /> SAFE EXCEPTION PATH
-                </div>
-                <div style={{ fontSize: 13.5, color: "var(--ink-secondary)" }}>
-                  No feasible schedule → Human escalation → Existing schedule preserved (never
-                  auto-commits invalid plans).
-                </div>
-              </div>
-            </div>
-
-            {/* 3-Store Inventory Schema */}
-            <div className="card" style={{ marginBottom: 18 }}>
-              <div
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  letterSpacing: "0.08em",
-                  color: "var(--ink-muted)",
-                  fontWeight: 600,
-                  marginBottom: 12,
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <Database size={13} /> 3-STORE DEALERSHIP INVENTORY MATRIX (LIVE VS. RESERVED)
-              </div>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>SKU</th>
-                    <th>Part Description</th>
-                    <th>Store</th>
-                    <th>Cached</th>
-                    <th>Live</th>
-                    <th>Reserved</th>
-                    <th>Available</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(dashboard?.inventory || []).map((item) => (
-                    <tr key={item.id}>
-                      <td style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                        {item.part_id}
-                      </td>
-                      <td>
-                        {item.part_name}{" "}
-                        {item.safety_critical && (
-                          <span className="badge badge-crimson" style={{ marginLeft: 6 }}>
-                            SAFETY CRITICAL
-                          </span>
-                        )}
-                      </td>
-                      <td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
-                        {item.store_id}
-                      </td>
-                      <td style={{ fontFamily: "var(--font-mono)" }}>{item.cached_qty}</td>
-                      <td style={{ fontFamily: "var(--font-mono)" }}>{item.live_qty}</td>
-                      <td style={{ fontFamily: "var(--font-mono)" }}>{item.reserved_qty}</td>
-                      <td>
-                        <span
-                          className={
-                            item.available_qty > 0 ? "badge badge-emerald" : "badge badge-crimson"
-                          }
-                        >
-                          {item.available_qty} avail
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* 20-Bay Service Floor Grid */}
-            <div className="card">
-              <div
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  letterSpacing: "0.08em",
-                  color: "var(--ink-muted)",
-                  fontWeight: 600,
-                  marginBottom: 12,
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <Wrench size={13} /> 20-BAY DEALERSHIP FLOOR STATUS (CLICK BAY 04 OR BAY 07 TO
-                SIMULATE)
-              </div>
-              <div className="bay-grid">
-                {(dashboard?.bays || []).map((bay) => {
-                  const isFocus = bay.bay_number === 4 || bay.bay_number === 7;
-                  const cls = [
-                    "bay-tile",
-                    bay.status === "STALLED"
-                      ? "bay-stalled"
-                      : bay.status === "RECOVERED"
-                      ? "bay-recovered"
-                      : "",
-                    isFocus ? "bay-highlight" : "",
-                  ].join(" ");
-                  return (
-                    <div
-                      key={bay.id}
-                      className={cls}
-                      onClick={() => {
-                        if (bay.bay_number === 4) {
-                          setSelectedRo("RO #4821");
-                          setActiveTab("console");
-                          runScenario("bay04_standard", "RO #4821");
-                        } else if (bay.bay_number === 7) {
-                          setSelectedRo("RO #4840");
-                          setActiveTab("console");
-                          runScenario("safety_critical_vip", "RO #4840");
-                        }
-                      }}
-                    >
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          marginBottom: 4,
-                        }}
-                      >
-                        <strong style={{ fontFamily: "var(--font-mono)" }}>{bay.label}</strong>
-                        <span
-                          style={{
-                            fontFamily: "var(--font-mono)",
-                            fontSize: 10,
-                            color:
-                              bay.status === "STALLED"
-                                ? "var(--crimson)"
-                                : bay.status === "RECOVERED"
-                                ? "var(--emerald)"
-                                : "var(--ink-muted)",
-                            fontWeight: 600,
-                          }}
-                        >
-                          {bay.status}
-                        </span>
-                      </div>
-                      <div style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
-                        {bay.current_ro_id}
-                      </div>
-                      <div style={{ fontSize: 10.5, color: "var(--ink-muted)", marginTop: 2 }}>
-                        {bay.technician?.name} · {bay.lift_type.split(" ")[0]}
-                      </div>
+                  {activeLocks.length === 0 ? (
+                    <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>
+                      No active locks yet.
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* VIEW 3: GUARDRAILS, CHAOS TRIGGER & ISO/IEC 42001 AUDIT (SLIDE 5) */}
-        {activeTab === "guardrails" && (
-          <section className="section-block">
-            <div className="section-eyebrow">
-              <span>04 · ENTERPRISE RELIABILITY &amp; PROTOTYPE EXECUTION</span>
-              <span>ISO/IEC 42001 INSPIRED AUDITABILITY</span>
-            </div>
-
-            <h2 className="section-heading">
-              System Failure Handling, Guardrails &amp; Build Status
-            </h2>
-
-            {/* Guardrails Table with Live Inject Buttons (Slide 5 exact table + live triggers) */}
-            <div className="card" style={{ marginBottom: 18 }}>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Failure / Edge Scenario</th>
-                    <th>Automated System Response</th>
-                    <th>Category</th>
-                    <th>Live Chaos Trigger</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {GUARDRAIL_SCENARIOS.map((row) => (
-                    <tr key={row.scenario}>
-                      <td style={{ fontWeight: 600, color: "var(--ink-primary)" }}>{row.label}</td>
-                      <td>{row.response}</td>
-                      <td>
-                        <span className={toneBadgeClass(row.tone)}>{row.badge}</span>
-                      </td>
-                      <td>
-                        <button
-                          className="btn btn-sm"
-                          disabled={loading}
-                          onClick={() => {
-                            runScenario(row.scenario, row.roId);
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                      {activeLocks.slice(0, 6).map((lk) => (
+                        <div
+                          key={lk.id}
+                          style={{
+                            background: "var(--bg-subtle)",
+                            border: "1px solid var(--border-hairline)",
+                            borderRadius: 8,
+                            padding: "10px 12px",
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 10,
+                            flexWrap: "wrap",
                           }}
                         >
-                          <Zap size={12} /> Trigger
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Active Atomic Locks & Dead-Letter Queue */}
-            <div className="split-2">
-              <div className="card">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    letterSpacing: "0.08em",
-                    color: "var(--emerald)",
-                    fontWeight: 600,
-                    marginBottom: 10,
-                  }}
-                >
-                  ATOMIC INVENTORY LOCKS (10-MIN TTL HOLDS)
-                </div>
-                {activeLocks.length === 0 ? (
-                  <div style={{ fontSize: 13, color: "var(--ink-muted)" }}>
-                    No active inventory locks yet.
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {activeLocks.slice(0, 6).map((lk) => (
-                      <div
-                        key={lk.id}
-                        style={{
-                          border: "1px solid var(--border-hairline)",
-                          borderRadius: 6,
-                          padding: "10px 12px",
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          gap: 10,
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <div>
-                          <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 600 }}>
-                            {lk.id} · {lk.part_id} @ {lk.store_id}
+                          <div>
+                            <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, fontWeight: 700 }}>
+                              {lk.id} · {lk.part_id} @ {lk.store_id}
+                            </div>
+                            <div style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 2 }}>
+                              {lk.ro_id} · ${lk.courier_fee} · {lk.eta_minutes}m · TTL{" "}
+                              {formatCountdown(lk.live_ttl)}
+                            </div>
                           </div>
-                          <div style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-                            {lk.ro_id} · ${lk.courier_fee} · {lk.eta_minutes}m ETA · TTL{" "}
-                            {formatCountdown(lk.live_ttl)}
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            <span
+                              className={
+                                lk.status === "APPROVED" || lk.status === "ACTIVE_HOLD"
+                                  ? "badge badge-emerald"
+                                  : lk.status === "PENDING_MANAGER"
+                                  ? "badge badge-amber"
+                                  : "badge badge-crimson"
+                              }
+                            >
+                              {lk.status}
+                            </span>
+                            {lk.status === "PENDING_MANAGER" && (
+                              <>
+                                <button
+                                  className="btn btn-primary btn-sm"
+                                  onClick={() => handleLockDecision(lk.id, "approve")}
+                                >
+                                  Approve
+                                </button>
+                                <button
+                                  className="btn btn-danger btn-sm"
+                                  onClick={() => handleLockDecision(lk.id, "reject")}
+                                >
+                                  Reject
+                                </button>
+                              </>
+                            )}
                           </div>
                         </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">DEAD-LETTER QUEUE &amp; OPS ALERTS</div>
+                  </div>
+                  {(dashboard?.dead_letter_queue || []).length === 0 ? (
+                    <div style={{ color: "var(--ink-muted)", fontSize: 13 }}>
+                      No API outage events queued. Trigger &ldquo;ARC API 503 Outage&rdquo; to verify
+                      exponential retry + dead-letter persistence.
+                    </div>
+                  ) : (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                      {dashboard.dead_letter_queue.map((d) => (
+                        <div key={d.id} className="card-crimson" style={{ padding: "11px 13px", fontSize: 12.5 }}>
+                          <div style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                            DLQ #{d.id} · {d.ro_id} · {d.attempts} attempts
+                          </div>
+                          <div style={{ marginTop: 4 }}>{d.error_message}</div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="card">
+                <div className="card-header">
+                  <div className="card-eyebrow">
+                    <ShieldCheck size={13} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                    ISO/IEC 42001 AUDIT TRAIL
+                  </div>
+                </div>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Run ID</th>
+                      <th>RO / Part</th>
+                      <th>Scenario</th>
+                      <th>Outcome</th>
+                      <th>Latency</th>
+                      <th>Net Saved</th>
+                      <th>Approver</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(dashboard?.audit_logs || []).slice(0, 8).map((a) => (
+                      <tr key={a.id}>
+                        <td style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>{a.run_id}</td>
+                        <td style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>
+                          {a.ro_id} · {a.part_id}
+                        </td>
+                        <td>{a.scenario_type}</td>
+                        <td>
                           <span
                             className={
-                              lk.status === "APPROVED" || lk.status === "ACTIVE_HOLD"
-                                ? "badge badge-emerald"
-                                : "badge badge-crimson"
+                              a.net_savings_usd > 0 ? "badge badge-emerald" : "badge badge-crimson"
                             }
                           >
-                            {lk.status}
+                            {a.outcome}
                           </span>
-                          {lk.status === "PENDING_MANAGER" && (
-                            <>
-                              <button
-                                className="btn btn-primary btn-sm"
-                                onClick={() => handleLockDecision(lk.id, "approve")}
-                              >
-                                Approve
-                              </button>
-                              <button
-                                className="btn btn-danger btn-sm"
-                                onClick={() => handleLockDecision(lk.id, "reject")}
-                              >
-                                Reject
-                              </button>
-                            </>
-                          )}
-                        </div>
-                      </div>
+                        </td>
+                        <td style={{ fontFamily: "var(--font-mono)" }}>{a.decision_latency_ms}ms</td>
+                        <td style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
+                          +${a.net_savings_usd.toFixed(0)}
+                        </td>
+                        <td style={{ fontSize: 12 }}>{a.approver_id || "—"}</td>
+                      </tr>
                     ))}
-                  </div>
-                )}
+                  </tbody>
+                </table>
               </div>
+            </>
+          )}
 
-              <div className="card">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    letterSpacing: "0.08em",
-                    color: "var(--crimson)",
-                    fontWeight: 600,
-                    marginBottom: 10,
-                  }}
-                >
-                  ARC API DEAD-LETTER QUEUE &amp; ALERTS
-                </div>
-                {(dashboard?.dead_letter_queue || []).length === 0 ? (
-                  <div style={{ fontSize: 13, color: "var(--ink-muted)" }}>
-                    No ARC API outage events queued. Trigger &ldquo;ARC API unavailable&rdquo; above
-                    to test exponential retry + DLQ.
-                  </div>
-                ) : (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                    {dashboard.dead_letter_queue.map((d) => (
-                      <div
-                        key={d.id}
-                        className="card-crimson"
-                        style={{ padding: "10px 12px", fontSize: 12.5 }}
-                      >
-                        <div style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                          DLQ #{d.id} · {d.ro_id} · {d.attempts} retries
-                        </div>
-                        <div style={{ marginTop: 3 }}>{d.error_message}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* ISO/IEC 42001 Governance Audit Log */}
-            <div className="card" style={{ marginBottom: 18 }}>
-              <div
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  letterSpacing: "0.08em",
-                  color: "var(--ink-muted)",
-                  fontWeight: 600,
-                  marginBottom: 10,
-                }}
-              >
-                ISO/IEC 42001 AUDIT TRAIL (RATIONALE, CONSTRAINTS &amp; APPROVER ID)
-              </div>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Run</th>
-                    <th>RO / Part</th>
-                    <th>Scenario</th>
-                    <th>Outcome</th>
-                    <th>Latency</th>
-                    <th>Net Saved</th>
-                    <th>Approver</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(dashboard?.audit_logs || []).slice(0, 8).map((a) => (
-                    <tr key={a.id}>
-                      <td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>{a.run_id}</td>
-                      <td style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
-                        {a.ro_id} · {a.part_id}
-                      </td>
-                      <td>{a.scenario_type}</td>
-                      <td>
-                        <span
-                          className={
-                            a.net_savings_usd > 0 ? "badge badge-emerald" : "badge badge-crimson"
-                          }
-                        >
-                          {a.outcome}
-                        </span>
-                      </td>
-                      <td style={{ fontFamily: "var(--font-mono)" }}>{a.decision_latency_ms}ms</td>
-                      <td style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                        +${a.net_savings_usd.toFixed(0)}
-                      </td>
-                      <td style={{ fontSize: 12 }}>{a.approver_id || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            {/* Build Status Footer (Slide 5 bottom 3 cards) */}
-            <div className="kpi-grid-3">
-              <div className="card-emerald">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: "var(--emerald)",
-                    marginBottom: 6,
-                  }}
-                >
-                  IMPLEMENTED · 100%
-                </div>
-                <div style={{ fontSize: 13.5, color: "var(--ink-secondary)" }}>
-                  CP-SAT bay solver, sourcing ranker &amp; 3-store schema.
-                </div>
-              </div>
-              <div className="card-slate">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: "var(--slate)",
-                    marginBottom: 6,
-                  }}
-                >
-                  PROTOTYPE ACTIVE · LIVE
-                </div>
-                <div style={{ fontSize: 13.5, color: "var(--ink-secondary)" }}>
-                  LangGraph 4-agent orchestration &amp; transactional atomic stock locking.
-                </div>
-              </div>
-              <div className="card">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: "var(--ink-muted)",
-                    marginBottom: 6,
-                  }}
-                >
-                  CONSOLE ACTIVE · LIVE
-                </div>
-                <div style={{ fontSize: 13.5, color: "var(--ink-secondary)" }}>
-                  React Console, Chaos Trigger &amp; mock Tekion ARC APIs.
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {/* VIEW 4: PROBLEM & DEALERSHIP ECONOMICS (SLIDE 2) */}
-        {activeTab === "economics" && (
-          <section className="section-block">
-            <div className="section-eyebrow">
-              <span>01 · PROBLEM &amp; DEALERSHIP ECONOMICS</span>
-              <span>INTERACTIVE ROI &amp; STOCKOUT CASCADE</span>
-            </div>
-
-            <h2 className="section-heading">
-              One Missing Part Stalls the Bay and Drains Fixed-Ops Margin
-            </h2>
-
-            <div className="split-2">
-              <div className="card">
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    marginBottom: 14,
-                  }}
-                >
-                  <strong style={{ fontSize: 15 }}>
-                    Monthly Financial Impact ({econ.active_bays}-Bay Store)
-                  </strong>
-                  <span
-                    style={{
-                      fontFamily: "var(--font-mono)",
-                      fontSize: 10.5,
-                      color: "var(--ink-muted)",
-                    }}
-                  >
-                    ILLUSTRATIVE MODEL
-                  </span>
-                </div>
-
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    fontSize: 13.5,
-                  }}
-                >
-                  <span>Idle Bay Revenue Exposure</span>
-                  <strong style={{ fontFamily: "var(--font-mono)", color: "var(--crimson)" }}>
-                    ${(econOutput.expMin / 1000).toFixed(1)}K – $
-                    {(econOutput.expMax / 1000).toFixed(1)}K / mo
-                  </strong>
-                </div>
-                <div className="bar-track">
-                  <div className="bar-fill-crimson" style={{ width: "100%" }} />
-                </div>
-
-                <div
-                  style={{
-                    display: "flex",
-                    justifyContent: "space-between",
-                    fontSize: 13.5,
-                  }}
-                >
-                  <span>
-                    Recoverable via Resequencing ({Math.round(econ.recovery_rate_min * 100)}–
-                    {Math.round(econ.recovery_rate_max * 100)}%)
-                  </span>
-                  <strong style={{ fontFamily: "var(--font-mono)", color: "var(--emerald)" }}>
-                    ${Math.round(econOutput.recMin / 1000)}K – $
-                    {Math.round(econOutput.recMax / 1000)}K (mid: $
-                    {Math.round(econOutput.recMid / 1000)}K)
-                  </strong>
-                </div>
-                <div className="bar-track">
-                  <div
-                    className="bar-fill-emerald"
-                    style={{
-                      width: `${Math.round(
-                        ((econ.recovery_rate_min + econ.recovery_rate_max) / 2) * 100
-                      )}%`,
-                    }}
-                  />
-                </div>
-
-                <div className="math-bar" style={{ marginBottom: 16 }}>
-                  Formula: {econ.active_bays} bays × ({econ.events_per_bay_min.toFixed(1)}–
-                  {econ.events_per_bay_max.toFixed(1)}) × {econ.avg_idle_hours.toFixed(1)}h × $
-                  {econ.labour_rate} = ${(econOutput.expMin / 1000).toFixed(1)}K–$
-                  {(econOutput.expMax / 1000).toFixed(1)}K
-                </div>
-
-                {/* Interactive Sliders */}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                  <label style={{ fontSize: 12 }}>
-                    Active Bays: <strong>{econ.active_bays}</strong>
-                    <input
-                      type="range"
-                      min={5}
-                      max={40}
-                      value={econ.active_bays}
-                      onChange={(e) => setEcon({ ...econ, active_bays: Number(e.target.value) })}
-                      style={{ width: "100%" }}
-                    />
-                  </label>
-                  <label style={{ fontSize: 12 }}>
-                    Labour Rate: <strong>${econ.labour_rate}/h</strong>
-                    <input
-                      type="range"
-                      min={100}
-                      max={250}
-                      step={5}
-                      value={econ.labour_rate}
-                      onChange={(e) => setEcon({ ...econ, labour_rate: Number(e.target.value) })}
-                      style={{ width: "100%" }}
-                    />
-                  </label>
-                  <label style={{ fontSize: 12 }}>
-                    Avg Idle Time: <strong>{econ.avg_idle_hours.toFixed(1)}h</strong>
-                    <input
-                      type="range"
-                      min={1.0}
-                      max={4.5}
-                      step={0.1}
-                      value={econ.avg_idle_hours}
-                      onChange={(e) =>
-                        setEcon({ ...econ, avg_idle_hours: Number(e.target.value) })
-                      }
-                      style={{ width: "100%" }}
-                    />
-                  </label>
-                  <label style={{ fontSize: 12 }}>
-                    Max Events/Bay/Mo: <strong>{econ.events_per_bay_max.toFixed(1)}</strong>
-                    <input
-                      type="range"
-                      min={2.5}
-                      max={6.0}
-                      step={0.1}
-                      value={econ.events_per_bay_max}
-                      onChange={(e) =>
-                        setEcon({ ...econ, events_per_bay_max: Number(e.target.value) })
-                      }
-                      style={{ width: "100%" }}
-                    />
-                  </label>
-                </div>
-              </div>
-
-              {/* Manual Stockout Cascade (Slide 2 Right Column) */}
-              <div className="card">
-                <div
-                  style={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 11,
-                    letterSpacing: "0.08em",
-                    color: "var(--ink-primary)",
-                    fontWeight: 600,
-                    marginBottom: 16,
-                  }}
-                >
-                  THE MANUAL STOCKOUT CASCADE
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                  {STOCKOUT_CASCADE.map((item) => (
-                    <div
-                      key={item.num}
-                      style={{ display: "flex", gap: 14, alignItems: "flex-start" }}
-                    >
-                      <span
-                        style={{
-                          fontFamily: "var(--font-mono)",
-                          fontSize: 13,
-                          fontWeight: 700,
-                          color: "var(--crimson)",
-                          marginTop: 2,
-                        }}
-                      >
-                        {item.num}
-                      </span>
-                      <div>
-                        <div style={{ fontWeight: 600, fontSize: 14.5 }}>{item.title}</div>
-                        <div style={{ fontSize: 13.5, color: "var(--ink-muted)", marginTop: 2 }}>
-                          {item.desc}
-                        </div>
-                      </div>
+          {/* VIEW 4: DEALERSHIP ECONOMICS & ROADMAP */}
+          {activeView === "economics" && (
+            <>
+              <div className="split-2">
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">
+                      MONTHLY FIXED-OPS IMPACT ({econ.active_bays}-BAY STORE)
                     </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          </section>
-        )}
-      </main>
+                    <span className="badge badge-slate">Interactive Model</span>
+                  </div>
 
-      {/* SLIDE 6 DARK FINALE: BUSINESS IMPACT, TEKION ARC FIT & ROADMAP */}
-      <footer className="dark-finale">
-        <div className="container">
-          <div className="dark-eyebrow">
-            05 · BUSINESS IMPACT, PLATFORM FIT &amp; ROADMAP
-          </div>
-          <h2 className="dark-heading">
-            Defensible ROI, Tekion ARC Fit &amp; Path to Network Scale
-          </h2>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13.5 }}>
+                    <span>Idle Bay Revenue Exposure</span>
+                    <strong style={{ fontFamily: "var(--font-mono)", color: "var(--crimson)" }}>
+                      ${(econOutput.expMin / 1000).toFixed(1)}K – $
+                      {(econOutput.expMax / 1000).toFixed(1)}K / mo
+                    </strong>
+                  </div>
+                  <div className="bar-track">
+                    <div className="bar-fill-crimson" style={{ width: "100%" }} />
+                  </div>
 
-          <div className="dark-kpi-grid">
-            <div>
-              <div className="dark-kpi-val" style={{ color: "var(--dark-mint)" }}>
-                65–75%
-              </div>
-              <div style={{ fontSize: 13, color: "#9CA3AF" }}>
-                Target reduction in part-related bay idle time
-              </div>
-            </div>
-            <div>
-              <div className="dark-kpi-val" style={{ color: "#F2F1EC" }}>
-                ${Math.round(econOutput.recMid / 1000)}K/mo
-              </div>
-              <div style={{ fontSize: 13, color: "#9CA3AF" }}>
-                Illustrative recovered capacity per {econ.active_bays}-bay store
-              </div>
-            </div>
-            <div>
-              <div className="dark-kpi-val" style={{ color: "var(--dark-coral)" }}>
-                &lt; 2.0s
-              </div>
-              <div style={{ fontSize: 13, color: "#9CA3AF" }}>
-                Target scheduling response SLA (excl. courier)
-              </div>
-            </div>
-          </div>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13.5 }}>
+                    <span>
+                      Recoverable via Resequencing ({Math.round(econ.recovery_rate_min * 100)}–
+                      {Math.round(econ.recovery_rate_max * 100)}%)
+                    </span>
+                    <strong style={{ fontFamily: "var(--font-mono)", color: "var(--emerald)" }}>
+                      ${Math.round(econOutput.recMin / 1000)}K – $
+                      {Math.round(econOutput.recMax / 1000)}K (mid: $
+                      {Math.round(econOutput.recMid / 1000)}K)
+                    </strong>
+                  </div>
+                  <div className="bar-track">
+                    <div
+                      className="bar-fill-emerald"
+                      style={{
+                        width: `${Math.round(
+                          ((econ.recovery_rate_min + econ.recovery_rate_max) / 2) * 100
+                        )}%`,
+                      }}
+                    />
+                  </div>
 
-          <div className="split-2">
-            <div>
-              <div
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  letterSpacing: "0.1em",
-                  color: "var(--dark-mint)",
-                  marginBottom: 12,
-                }}
-              >
-                WHY TEKION ARC IS THE IDEAL PLATFORM
-              </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13.5, color: "#C8CDD4" }}>
-                <div>
-                  <strong style={{ color: "#F2F1EC" }}>Unified Data Model:</strong> Connects Service
-                  ROs and Parts stock natively without legacy silos.
-                </div>
-                <div>
-                  <strong style={{ color: "#F2F1EC" }}>Cross-Store Visibility:</strong> Real-time
-                  inventory lookup across multi-rooftop dealer groups.
-                </div>
-                <div>
-                  <strong style={{ color: "#F2F1EC" }}>Planned API Connectivity:</strong> Designed
-                  for ARC scheduling &amp; controlled T1 write-back.
-                </div>
-              </div>
-            </div>
+                  <div className="math-strip" style={{ marginBottom: 16 }}>
+                    {econ.active_bays} bays × ({econ.events_per_bay_min.toFixed(1)}–
+                    {econ.events_per_bay_max.toFixed(1)}) × {econ.avg_idle_hours.toFixed(1)}h × $
+                    {econ.labour_rate} = ${(econOutput.expMin / 1000).toFixed(1)}K–$
+                    {(econOutput.expMax / 1000).toFixed(1)}K
+                  </div>
 
-            <div>
-              <div
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  letterSpacing: "0.1em",
-                  color: "var(--dark-coral)",
-                  marginBottom: 12,
-                }}
-              >
-                SCALABILITY ROADMAP
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 14 }}>
+                    <label style={{ fontSize: 12 }}>
+                      Active Bays: <strong>{econ.active_bays}</strong>
+                      <input
+                        type="range"
+                        min={5}
+                        max={40}
+                        value={econ.active_bays}
+                        onChange={(e) => setEcon({ ...econ, active_bays: Number(e.target.value) })}
+                        style={{ width: "100%" }}
+                      />
+                    </label>
+                    <label style={{ fontSize: 12 }}>
+                      Labour Rate: <strong>${econ.labour_rate}/h</strong>
+                      <input
+                        type="range"
+                        min={100}
+                        max={250}
+                        step={5}
+                        value={econ.labour_rate}
+                        onChange={(e) => setEcon({ ...econ, labour_rate: Number(e.target.value) })}
+                        style={{ width: "100%" }}
+                      />
+                    </label>
+                    <label style={{ fontSize: 12 }}>
+                      Avg Idle Time: <strong>{econ.avg_idle_hours.toFixed(1)}h</strong>
+                      <input
+                        type="range"
+                        min={1.0}
+                        max={4.5}
+                        step={0.1}
+                        value={econ.avg_idle_hours}
+                        onChange={(e) =>
+                          setEcon({ ...econ, avg_idle_hours: Number(e.target.value) })
+                        }
+                        style={{ width: "100%" }}
+                      />
+                    </label>
+                    <label style={{ fontSize: 12 }}>
+                      Events/Bay/Mo (Max): <strong>{econ.events_per_bay_max.toFixed(1)}</strong>
+                      <input
+                        type="range"
+                        min={2.5}
+                        max={6.0}
+                        step={0.1}
+                        value={econ.events_per_bay_max}
+                        onChange={(e) =>
+                          setEcon({ ...econ, events_per_bay_max: Number(e.target.value) })
+                        }
+                        style={{ width: "100%" }}
+                      />
+                    </label>
+                  </div>
+                </div>
+
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">THE MANUAL STOCKOUT CASCADE</div>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                    {STOCKOUT_CASCADE.map((item) => (
+                      <div key={item.num} style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
+                        <span
+                          style={{
+                            fontFamily: "var(--font-mono)",
+                            fontSize: 13,
+                            fontWeight: 700,
+                            color: "var(--crimson)",
+                            marginTop: 2,
+                          }}
+                        >
+                          {item.num}
+                        </span>
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: 14 }}>{item.title}</div>
+                          <div style={{ fontSize: 13, color: "var(--ink-muted)", marginTop: 2 }}>
+                            {item.desc}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
-              <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13.5, color: "#C8CDD4" }}>
-                <div>
-                  <strong style={{ color: "var(--dark-mint)" }}>
-                    Stage 1 · Single-Store Validation:
-                  </strong>{" "}
-                  Validate shortage detection, sourcing ranker &amp; CP-SAT scheduling.
+
+              <div className="split-2">
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">WHY UNIFIED DEALERSHIP CLOUD ARCHITECTURE</div>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13.5, color: "var(--ink-secondary)" }}>
+                    <div>
+                      <strong style={{ color: "var(--ink-primary)" }}>Unified Data Model:</strong>{" "}
+                      Connects Service ROs and Parts stock natively without legacy silos.
+                    </div>
+                    <div>
+                      <strong style={{ color: "var(--ink-primary)" }}>Cross-Store Visibility:</strong>{" "}
+                      Real-time inventory lookup across multi-rooftop dealer groups.
+                    </div>
+                    <div>
+                      <strong style={{ color: "var(--ink-primary)" }}>Controlled Write-Back:</strong>{" "}
+                      Deterministic scheduling constraints before any schedule mutation.
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <strong style={{ color: "#F2F1EC" }}>Stage 2 · Multi-Store Prototype:</strong>{" "}
-                  Connect 3 sister stores, simulate shortages &amp; test atomic locks.
-                </div>
-                <div>
-                  <strong style={{ color: "#F2F1EC" }}>Stage 3 · Network-Wide Deployment:</strong>{" "}
-                  Expand dealer-group APIs, monitoring &amp; measured ROI tracking.
+
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">SCALABILITY ROADMAP</div>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10, fontSize: 13.5, color: "var(--ink-secondary)" }}>
+                    <div>
+                      <strong style={{ color: "var(--emerald)" }}>
+                        Stage 1 · Single-Store Validation:
+                      </strong>{" "}
+                      Validate shortage detection, sourcing ranker &amp; CP-SAT scheduling.
+                    </div>
+                    <div>
+                      <strong style={{ color: "var(--ink-primary)" }}>
+                        Stage 2 · Multi-Store Prototype:
+                      </strong>{" "}
+                      Connect 3 sister stores, simulate shortages &amp; verify atomic locks.
+                    </div>
+                    <div>
+                      <strong style={{ color: "var(--ink-primary)" }}>
+                        Stage 3 · Network-Wide Scale:
+                      </strong>{" "}
+                      Expand dealer-group APIs, observability &amp; measured ROI tracking.
+                    </div>
+                  </div>
                 </div>
               </div>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* TOAST NOTIFICATION */}
+      {toast && (
+        <div
+          className="toast-banner"
+          style={{
+            borderColor:
+              toast.tone === "crimson" ? "var(--crimson-border)" : "var(--emerald-border)",
+          }}
+        >
+          {toast.tone === "crimson" ? (
+            <AlertTriangle size={18} style={{ color: "var(--crimson)", flexShrink: 0 }} />
+          ) : (
+            <CheckCircle2 size={18} style={{ color: "var(--emerald)", flexShrink: 0 }} />
+          )}
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 12.5 }}>{toast.title}</div>
+            <div style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 2 }}>
+              {toast.detail}
             </div>
           </div>
         </div>
-      </footer>
+      )}
     </div>
   );
 }
