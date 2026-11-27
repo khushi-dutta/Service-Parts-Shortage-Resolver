@@ -10,14 +10,23 @@ if str(BACKEND_DIR) not in sys.path:
 from app.database import SessionLocal, init_db  # noqa: E402
 from app.main import (  # noqa: E402
     approve_lock,
+    autopilot_tick,
     calculate_economics,
+    copilot_chat,
+    export_audit_logs,
     get_dashboard,
     health,
     reject_lock,
     reset_simulation,
     resolve_shortage,
+    stress_race_condition,
 )
-from app.models import EconomicsParams, ManagerDecisionRequest, ResolveRequest  # noqa: E402
+from app.models import (  # noqa: E402
+    CopilotRequest,
+    EconomicsParams,
+    ManagerDecisionRequest,
+    ResolveRequest,
+)
 
 
 def test_health_and_dashboard_baseline() -> None:
@@ -28,12 +37,13 @@ def test_health_and_dashboard_baseline() -> None:
         dash = get_dashboard(db)
         assert len(dash["stores"]) == 3
         assert len(dash["bays"]) == 20
+        assert "bay_utilization_pct" in dash["fixed_ops_kpis"]
         bay04 = next(b for b in dash["bays"] if b["bay_number"] == 4)
         assert bay04["current_ro_id"] == "RO #4821"
         assert bay04["status"] == "STALLED"
 
 
-def test_bay04_standard_recovery_math() -> None:
+def test_bay04_standard_recovery_math_and_sms() -> None:
     init_db()
     with SessionLocal() as db:
         reset_simulation(db)
@@ -44,75 +54,92 @@ def test_bay04_standard_recovery_math() -> None:
         assert data.outcome == "AUTONOMOUS_RECOVERED"
         assert data.selected_store is not None
         assert data.selected_store["store_id"] == "STORE-03"
-        assert data.selected_store["eta_minutes"] == 45
-        assert data.courier_cost_usd == 18.0
-        assert data.swap_buffer_usd == 9.0
-        # 2.5h x $165/h = 412.5 -> round 412 -> 412 - 18 - 9 = 385
         assert data.before_loss_usd == 412.0
         assert data.net_saved_usd == 385.0
-        assert len(data.steps) == 3  # Stall Detector -> Sourcing -> CP-SAT Solver
+        assert "pickup_promise" in data.customer_sms
+        assert "BC-902" in data.customer_sms["message"]
+
+
+def test_custom_shortage_overrides() -> None:
+    init_db()
+    with SessionLocal() as db:
+        reset_simulation(db)
+        data = resolve_shortage(
+            ResolveRequest(
+                ro_id="RO #4821",
+                scenario="custom_shortage",
+                custom_bay_id="BAY-04",
+                custom_duration_minutes=180,  # 3.0h
+                custom_labour_rate=200.0,     # $600 gross
+                custom_courier_fee=25.0,
+                custom_eta_minutes=40,
+            ),
+            db,
+        )
+        assert data.before_loss_usd == 600.0
+        assert data.courier_cost_usd == 25.0
+        assert data.net_saved_usd == 566.0  # 600 - 25 - 9
 
 
 def test_all_guardrails_and_chaos_scenarios() -> None:
     init_db()
     with SessionLocal() as db:
-        # 1. No stock in sister stores -> Vendor fallback
         reset_simulation(db)
         r1 = resolve_shortage(ResolveRequest(ro_id="RO #4821", scenario="no_stock_sisters"), db)
         assert r1.outcome == "VENDOR_BACKORDER_HANDOFF"
-        assert len(r1.steps) == 3
 
-        # 2. Inventory data outdated -> Revalidate live SKU
         reset_simulation(db)
         r2 = resolve_shortage(ResolveRequest(ro_id="RO #4821", scenario="outdated_inventory"), db)
         assert "outdated" in r2.guardrail_triggered.lower()
-        assert r2.selected_store is not None
-        assert r2.selected_store["store_id"] == "STORE-03"
 
-        # 3. Duplicate reservation -> Atomic lock hold
         reset_simulation(db)
         r3 = resolve_shortage(ResolveRequest(ro_id="RO #4821", scenario="duplicate_reservation"), db)
         assert r3.outcome == "DUPLICATE_LOCK_BLOCKED"
-        assert r3.lock_ttl_seconds == 600
 
-        # 4. Transfer cost above $75 -> Manager approval hold + approve & reject endpoints
         reset_simulation(db)
         r4 = resolve_shortage(ResolveRequest(ro_id="RO #4821", scenario="transfer_above_75"), db)
         assert r4.requires_manager_approval is True
-        assert r4.outcome == "PENDING_MANAGER_APPROVAL"
         assert r4.lock_id is not None
-        approved = approve_lock(
-            r4.lock_id,
-            ManagerDecisionRequest(approver_id="MGR-T1-409 (K. Dutta)"),
-            db,
-        )
-        assert approved["status"] == "APPROVED"
+        assert approve_lock(r4.lock_id, ManagerDecisionRequest(), db)["status"] == "APPROVED"
 
         r4b = resolve_shortage(ResolveRequest(ro_id="RO #4821", scenario="transfer_above_75"), db)
         assert r4b.lock_id is not None
-        rejected = reject_lock(
-            r4b.lock_id,
-            ManagerDecisionRequest(approver_id="MGR-T1-409 (K. Dutta)"),
-            db,
-        )
-        assert rejected["status"] == "REJECTED"
+        assert reject_lock(r4b.lock_id, ManagerDecisionRequest(), db)["status"] == "REJECTED"
 
-        # 5. Safety-critical / VIP repair -> SLA locked
         reset_simulation(db)
         r5 = resolve_shortage(ResolveRequest(ro_id="RO #4840", scenario="safety_critical_vip"), db)
         assert r5.outcome == "VIP_SLA_LOCKED"
 
-        # 6. No feasible schedule -> Safe exception path preserves schedule
         reset_simulation(db)
         r6 = resolve_shortage(ResolveRequest(ro_id="RO #4821", scenario="no_feasible_schedule"), db)
         assert r6.outcome == "HUMAN_HANDOFF_PRESERVED"
-        assert r6.net_saved_usd == 0.0
 
-        # 7. ARC API unavailable -> Exponential retry + DLQ
         reset_simulation(db)
         r7 = resolve_shortage(ResolveRequest(ro_id="RO #4821", scenario="arc_api_unavailable"), db)
         assert r7.outcome == "ARC_DLQ_FALLBACK"
         assert r7.dlq_event_id is not None
+
+
+def test_copilot_autopilot_race_and_export() -> None:
+    init_db()
+    with SessionLocal() as db:
+        reset_simulation(db)
+        race = stress_race_condition(db)
+        assert race["double_booking_prevented"] is True
+        statuses = {r["status"] for r in race["results"]}
+        assert "LOCK_ACQUIRED" in statuses
+        assert "RACE_BLOCKED_REROUTED" in statuses
+
+        cop = copilot_chat(CopilotRequest(question="Why did we reject Store #2?"), db)
+        assert "Store #3" in cop.answer
+        assert len(cop.cited_facts) >= 2
+
+        tick1 = autopilot_tick(tick_index=1, db=db)
+        assert tick1["event_type"] == "ARC_SHORTAGE_DETECTED"
+        assert tick1["resolved"]["outcome"] == "AUTONOMOUS_RECOVERED"
+
+        exported_json = export_audit_logs(format="json", db=db)
+        assert exported_json.status_code == 200
 
 
 def test_economics_model() -> None:

@@ -795,6 +795,101 @@ body {
   font-size: 13px;
 }
 
+/* Copilot Slide-Over Drawer */
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(0, 0, 0, 0.45);
+  display: flex;
+  justify-content: flex-end;
+}
+
+.copilot-drawer {
+  width: 100%;
+  max-width: 440px;
+  height: 100vh;
+  background: var(--bg-card);
+  border-left: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  padding: 20px;
+  box-shadow: -12px 0 40px rgba(0, 0, 0, 0.4);
+}
+
+.copilot-messages {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.msg-bubble {
+  border-radius: 10px;
+  padding: 11px 13px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.msg-user {
+  background: var(--emerald-bg);
+  border: 1px solid var(--emerald-border);
+  align-self: flex-end;
+  max-width: 88%;
+}
+
+.msg-bot {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  align-self: flex-start;
+  max-width: 96%;
+}
+
+/* Customer SMS Preview Card */
+.sms-bubble {
+  background: var(--bg-subtle);
+  border: 1px solid var(--emerald-border);
+  border-radius: 12px;
+  padding: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-primary);
+}
+
+/* Live Webhook Feed */
+.feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.feed-item {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  border-radius: 8px;
+  padding: 9px 12px;
+  font-size: 12.5px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+}
+
+.input-text {
+  font-family: var(--font-sans);
+  font-size: 13px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+  width: 100%;
+}
+
 @media (max-width: 1100px) {
   .arc-shell {
     grid-template-columns: 1fr;

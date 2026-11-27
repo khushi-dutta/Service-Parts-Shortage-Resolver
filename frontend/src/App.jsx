@@ -1,19 +1,21 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
-  ArrowRight,
-  Boxes,
+  Bot,
   CheckCircle2,
   Clock,
   Cpu,
   Database,
-  Layers,
+  Download,
   Lock,
+  MessageSquare,
   Moon,
   Network,
   Play,
+  Radio,
   RefreshCw,
+  Send,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -22,6 +24,7 @@ import {
   TrendingUp,
   Truck,
   Wrench,
+  X,
   Zap,
 } from "lucide-react";
 
@@ -107,6 +110,13 @@ const STOCKOUT_CASCADE = [
   { num: "04", title: "Fixed-ops margin loss", desc: "Lost billable hours, missed SLAs, lower CSI." },
 ];
 
+const COPILOT_PROMPTS = [
+  "Why did we reject Store #2?",
+  "Explain the $412 to $385 savings math",
+  "How do atomic 10-min TTL locks stop races?",
+  "Resolve VIP RO #4840 on Bay 07",
+];
+
 function formatCountdown(seconds) {
   const s = Math.max(0, Number(seconds) || 0);
   const mins = Math.floor(s / 60);
@@ -134,6 +144,39 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState("");
   const [tick, setTick] = useState(0);
 
+  // Feature 1: Copilot Drawer
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotInput, setCopilotInput] = useState("");
+  const [copilotMessages, setCopilotMessages] = useState([
+    {
+      role: "bot",
+      text: "Service Advisor Copilot online. Ask me about sister-store ranking, Net Savings Math, atomic locks, or tell me which RO to recover.",
+      facts: ["Connected to 3-store SQLite & LangGraph state"],
+    },
+  ]);
+
+  // Feature 2: Customer SMS confirmation state
+  const [smsConfirmed, setSmsConfirmed] = useState(false);
+
+  // Feature 3: Live ARC Webhook Auto-Pilot
+  const [autopilotOn, setAutopilotOn] = useState(false);
+  const [webhookFeed, setWebhookFeed] = useState([]);
+  const autopilotTickRef = useRef(0);
+
+  // Feature 4: Concurrent Race-Condition Stress Test
+  const [raceResult, setRaceResult] = useState(null);
+
+  // Feature 6: Custom Shortage Lab
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customForm, setCustomForm] = useState({
+    bayId: "BAY-04",
+    durationMinutes: 150,
+    labourRate: 165,
+    courierFee: 18,
+    etaMinutes: 45,
+  });
+
+  // Economics sliders
   const [econ, setEcon] = useState({
     active_bays: 20,
     events_per_bay_min: 2.5,
@@ -182,14 +225,23 @@ export default function App() {
   }, []);
 
   const runScenario = useCallback(
-    async (scenario = "bay04_standard", roId = selectedRo) => {
+    async (scenario = "bay04_standard", roId = selectedRo, customOverrides = null) => {
       setLoading(true);
       setErrorMsg("");
+      setSmsConfirmed(false);
       try {
+        const body = { ro_id: roId, qty: 1, scenario };
+        if (customOverrides) {
+          body.custom_bay_id = customOverrides.bayId;
+          body.custom_duration_minutes = Number(customOverrides.durationMinutes);
+          body.custom_labour_rate = Number(customOverrides.labourRate);
+          body.custom_courier_fee = Number(customOverrides.courierFee);
+          body.custom_eta_minutes = Number(customOverrides.etaMinutes);
+        }
         const res = await fetch("/api/resolve", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ro_id: roId, qty: 1, scenario }),
+          body: JSON.stringify(body),
         });
         if (!res.ok) throw new Error((await res.text()) || `Resolve failed (${res.status})`);
         const data = await res.json();
@@ -211,9 +263,84 @@ export default function App() {
     [fetchDashboard, selectedRo, showToast]
   );
 
+  const runRaceTest = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch("/api/stress/race-condition", { method: "POST" });
+      if (!res.ok) throw new Error("Concurrency race test failed");
+      const data = await res.json();
+      setRaceResult(data);
+      await fetchDashboard();
+      showToast(
+        "Concurrency Race Test Complete",
+        "1 thread acquired atomic lock; 2nd thread safely re-routed to Store #2.",
+        "emerald"
+      );
+    } catch (err) {
+      setErrorMsg(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [fetchDashboard, showToast]);
+
+  const triggerAutopilotTick = useCallback(async () => {
+    try {
+      const idx = autopilotTickRef.current++;
+      const res = await fetch(`/api/autopilot/tick?tick_index=${idx}`, { method: "POST" });
+      if (!res.ok) return;
+      const evt = await res.json();
+      setWebhookFeed((prev) => [
+        { ...evt, ts: new Date().toLocaleTimeString() },
+        ...prev.slice(0, 9),
+      ]);
+      if (evt.resolved) {
+        setResolution(evt.resolved);
+        setSmsConfirmed(false);
+        await fetchDashboard();
+      }
+    } catch {
+      // ignore transient tick errors
+    }
+  }, [fetchDashboard]);
+
+  const sendCopilot = useCallback(
+    async (text) => {
+      const prompt = (text ?? copilotInput).trim();
+      if (!prompt) return;
+      setCopilotInput("");
+      setCopilotMessages((prev) => [...prev, { role: "user", text: prompt }]);
+      try {
+        const res = await fetch("/api/copilot", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ question: prompt, ro_id: selectedRo }),
+        });
+        const data = await res.json();
+        setCopilotMessages((prev) => [
+          ...prev,
+          {
+            role: "bot",
+            text: data.answer,
+            facts: data.cited_facts,
+            action: data.suggested_action,
+          },
+        ]);
+      } catch (err) {
+        setCopilotMessages((prev) => [
+          ...prev,
+          { role: "bot", text: `Copilot error: ${err.message}` },
+        ]);
+      }
+    },
+    [copilotInput, selectedRo]
+  );
+
   const handleReset = useCallback(async () => {
     setLoading(true);
     setErrorMsg("");
+    setRaceResult(null);
+    setWebhookFeed([]);
+    setAutopilotOn(false);
     try {
       await fetch("/api/reset", { method: "POST" });
       await fetchDashboard();
@@ -278,6 +405,15 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
+  useEffect(() => {
+    if (!autopilotOn) return undefined;
+    triggerAutopilotTick();
+    const id = setInterval(() => {
+      triggerAutopilotTick();
+    }, 3800);
+    return () => clearInterval(id);
+  }, [autopilotOn, triggerAutopilotTick]);
+
   const pendingApprovals = useMemo(
     () => (dashboard?.locks || []).filter((l) => l.status === "PENDING_MANAGER").length,
     [dashboard]
@@ -302,6 +438,12 @@ export default function App() {
     for (const s of resolution?.steps || []) m[s.title] = s;
     return m;
   }, [resolution]);
+
+  const fixedOps = dashboard?.fixed_ops_kpis || {
+    bay_utilization_pct: 95.0,
+    tech_efficiency_pct: 90.5,
+    csi_risk_score: "LOW",
+  };
 
   return (
     <div className="arc-shell">
@@ -368,14 +510,31 @@ export default function App() {
             </button>
           </div>
 
-          <div className="rail-section-label">Connected Network</div>
-          <div className="rail-status-card">
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-              <span className="pulse-dot" />
-              <strong style={{ fontSize: 12 }}>3-Store Network Live</strong>
+          <div className="rail-section-label">Fixed-Ops Health</div>
+          <div className="rail-status-card" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+              <span style={{ color: "var(--ink-muted)" }}>Bay Utilization</span>
+              <strong style={{ fontFamily: "var(--font-mono)", color: "var(--emerald)" }}>
+                {fixedOps.bay_utilization_pct}%
+              </strong>
             </div>
-            <div style={{ fontSize: 11.5, color: "var(--ink-muted)", lineHeight: 1.5 }}>
-              Store #1 (20 Bays) · Store #2 (11.8 mi) · Store #3 (6.2 mi)
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+              <span style={{ color: "var(--ink-muted)" }}>Tech Efficiency</span>
+              <strong style={{ fontFamily: "var(--font-mono)", color: "var(--slate)" }}>
+                {fixedOps.tech_efficiency_pct}%
+              </strong>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+              <span style={{ color: "var(--ink-muted)" }}>CSI Risk</span>
+              <strong
+                style={{
+                  fontFamily: "var(--font-mono)",
+                  color:
+                    fixedOps.csi_risk_score === "LOW" ? "var(--emerald)" : "var(--amber)",
+                }}
+              >
+                {fixedOps.csi_risk_score}
+              </strong>
             </div>
           </div>
         </div>
@@ -420,12 +579,25 @@ export default function App() {
             <h1 className="topbar-title">
               {activeView === "console" && "Service Bay Recovery Console · RO #4821"}
               {activeView === "orchestration" && "Multi-Agent Orchestration & 20-Bay Floor"}
-              {activeView === "guardrails" && "Chaos Trigger, Atomic Locks & Audit Trail"}
+              {activeView === "guardrails" && "Chaos Trigger, Concurrency Race & Audit Trail"}
               {activeView === "economics" && "Dealership Economics & Network Scalability"}
             </h1>
           </div>
 
           <div className="topbar-actions">
+            <button
+              className={`btn ${autopilotOn ? "btn-primary" : ""}`}
+              onClick={() => setAutopilotOn((v) => !v)}
+              title="Stream simulated ARC DMS webhooks in real time"
+            >
+              <Radio size={13} />
+              {autopilotOn ? "ARC Auto-Pilot: LIVE" : "ARC Auto-Pilot: OFF"}
+            </button>
+
+            <button className="btn" onClick={() => setCopilotOpen(true)}>
+              <Bot size={14} style={{ color: "var(--emerald)" }} /> Advisor Copilot
+            </button>
+
             <select
               className="select-input"
               value={selectedRo}
@@ -460,6 +632,49 @@ export default function App() {
           {errorMsg && (
             <div className="card-crimson" style={{ marginBottom: 16, fontSize: 13 }}>
               <strong>Notice:</strong> {errorMsg}
+            </div>
+          )}
+
+          {/* LIVE ARC WEBHOOK AUTO-PILOT TICKER */}
+          {(autopilotOn || webhookFeed.length > 0) && (
+            <div className="card" style={{ marginBottom: 18 }}>
+              <div className="card-header">
+                <div className="card-eyebrow" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span className="pulse-dot" />
+                  LIVE ARC DMS WEBHOOK EVENT STREAM
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="btn btn-sm" onClick={triggerAutopilotTick}>
+                    <Zap size={12} /> Emit Webhook
+                  </button>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => setAutopilotOn((v) => !v)}
+                  >
+                    {autopilotOn ? "Pause Stream" : "Resume Stream"}
+                  </button>
+                </div>
+              </div>
+              <div className="feed-list">
+                {webhookFeed.map((ev, i) => (
+                  <div className="feed-item" key={i}>
+                    <div>
+                      <span
+                        className={
+                          ev.resolved ? "badge badge-emerald" : "badge badge-slate"
+                        }
+                        style={{ marginRight: 8 }}
+                      >
+                        {ev.event_type}
+                      </span>
+                      <span>{ev.message}</span>
+                    </div>
+                    <span style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--ink-faint)" }}>
+                      {ev.ts}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -506,13 +721,13 @@ export default function App() {
 
             <div className="kpi-tile">
               <div className="kpi-tile-head">
-                <span>Active Atomic Locks</span>
-                <Lock size={13} style={{ color: "var(--amber)" }} />
+                <span>Bay Utilization</span>
+                <Wrench size={13} style={{ color: "var(--amber)" }} />
               </div>
-              <div className="kpi-tile-val">
-                {activeLocks.filter((l) => l.status === "ACTIVE_HOLD" || l.status === "PENDING_MANAGER").length}
+              <div className="kpi-tile-val">{fixedOps.bay_utilization_pct}%</div>
+              <div className="kpi-tile-sub">
+                Tech Efficiency {fixedOps.tech_efficiency_pct}% · CSI {fixedOps.csi_risk_score}
               </div>
-              <div className="kpi-tile-sub">10-min TTL row-level reservation</div>
             </div>
           </div>
 
@@ -620,105 +835,250 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Visual Bay 04 Gantt Comparison */}
-              <div className="card" style={{ marginBottom: 18 }}>
-                <div className="card-header">
-                  <div>
-                    <div className="card-eyebrow">
-                      DETERMINISTIC CP-SAT TIMELINE COMPARISON (BEFORE VS. AFTER)
+              {/* Visual Gantt + Customer Digital SMS Card */}
+              <div className="split-12">
+                <div className="card">
+                  <div className="card-header">
+                    <div>
+                      <div className="card-eyebrow">
+                        DETERMINISTIC CP-SAT TIMELINE (BEFORE VS. AFTER)
+                      </div>
+                      <div style={{ fontSize: 12.5, color: "var(--ink-muted)", marginTop: 3 }}>
+                        Idle lift blockage under manual DMS vs. park-and-backfill recovery.
+                      </div>
                     </div>
-                    <div style={{ fontSize: 13, color: "var(--ink-muted)", marginTop: 3 }}>
-                      Visual comparison of idle lift blockage under manual DMS vs. agentic
-                      park-and-backfill recovery.
+                    <span className="badge badge-emerald">
+                      Net: +${resolution?.net_saved_usd?.toFixed(0) || "385"}
+                    </span>
+                  </div>
+
+                  <div className="gantt-wrap">
+                    <div className="gantt-axis">
+                      <span>TIMELINE</span>
+                      <span>10:30</span>
+                      <span>11:15</span>
+                      <span>12:00</span>
+                      <span>13:00</span>
+                      <span>14:00</span>
+                    </div>
+
+                    <div className="gantt-row">
+                      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--crimson)" }}>
+                        Manual DMS
+                        <div style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-faint)" }}>
+                          -${resolution?.before_loss_usd?.toFixed(0) || "412"} lost
+                        </div>
+                      </div>
+                      <div className="gantt-track">
+                        <div className="gantt-seg seg-crimson" style={{ width: "76%" }}>
+                          {resolution?.ro_id || "RO #4821"} STALLED ON LIFT (IDLE BAY)
+                        </div>
+                        <div className="gantt-seg seg-slate" style={{ width: "24%" }}>
+                          DELAYED
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="gantt-row">
+                      <div style={{ fontSize: 12, fontWeight: 600, color: "var(--emerald)" }}>
+                        Resolver AI
+                        <div style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-faint)" }}>
+                          +${resolution?.net_saved_usd?.toFixed(0) || "385"} saved
+                        </div>
+                      </div>
+                      <div className="gantt-track">
+                        {resolution?.net_saved_usd > 0 ? (
+                          <>
+                            <div className="gantt-seg seg-slate" style={{ width: "10%" }}>
+                              PARK
+                            </div>
+                            <div className="gantt-seg seg-emerald" style={{ width: "15%" }}>
+                              #4829
+                            </div>
+                            <div className="gantt-seg seg-emerald" style={{ width: "18%" }}>
+                              #4833
+                            </div>
+                            <div className="gantt-seg seg-amber" style={{ width: "10%" }}>
+                              ETA
+                            </div>
+                            <div className="gantt-seg seg-emerald" style={{ width: "47%" }}>
+                              {resolution?.ro_id || "RO #4821"} COMPLETED SAME DAY
+                            </div>
+                          </>
+                        ) : (
+                          <div className="gantt-seg seg-amber" style={{ width: "100%" }}>
+                            SAFE EXCEPTION PATH · EXISTING SCHEDULE PRESERVED
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
-                  <span className="badge badge-emerald">
-                    Net Math: ${resolution?.gross_recovered_usd?.toFixed(0) || "412"} − $
-                    {resolution?.courier_cost_usd?.toFixed(0) || "18"} courier − $
-                    {resolution?.swap_buffer_usd?.toFixed(0) || "9"} swap = +$
-                    {resolution?.net_saved_usd?.toFixed(0) || "385"}
-                  </span>
                 </div>
 
-                <div className="gantt-wrap">
-                  <div className="gantt-axis">
-                    <span>TIMELINE</span>
-                    <span>10:30</span>
-                    <span>11:15 (ETA)</span>
-                    <span>12:00</span>
-                    <span>13:00</span>
-                    <span>14:00</span>
+                {/* Feature #2: Customer SMS & Digital Inspection Approval Preview */}
+                <div className="card">
+                  <div className="card-header">
+                    <div className="card-eyebrow">
+                      <MessageSquare size={13} style={{ verticalAlign: "middle", marginRight: 6 }} />
+                      CUSTOMER SMS &amp; PICKUP PROMISE
+                    </div>
+                    <span className="badge badge-emerald">
+                      {smsConfirmed ? "CUSTOMER CONFIRMED" : resolution?.customer_sms?.status || "READY"}
+                    </span>
                   </div>
-
-                  <div className="gantt-row">
-                    <div style={{ fontSize: 12, fontWeight: 600, color: "var(--crimson)" }}>
-                      Manual DMS
-                      <div style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-faint)" }}>
-                        -$412 lost
-                      </div>
-                    </div>
-                    <div className="gantt-track">
-                      <div className="gantt-seg seg-crimson" style={{ width: "76%" }}>
-                        {resolution?.ro_id || "RO #4821"} STALLED ON LIFT (2.5h IDLE BAY)
-                      </div>
-                      <div className="gantt-seg seg-slate" style={{ width: "24%" }}>
-                        DELAYED QUEUE
-                      </div>
-                    </div>
+                  <div style={{ fontSize: 12, color: "var(--ink-muted)", marginBottom: 8 }}>
+                    To: <strong>{resolution?.customer_sms?.recipient || "E. Mercer · 2024 Audi Q7"}</strong>
                   </div>
-
-                  <div className="gantt-row">
-                    <div style={{ fontSize: 12, fontWeight: 600, color: "var(--emerald)" }}>
-                      Resolver AI
-                      <div style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-faint)" }}>
-                        +${resolution?.net_saved_usd?.toFixed(0) || "385"} saved
-                      </div>
-                    </div>
-                    <div className="gantt-track">
-                      {resolution?.net_saved_usd > 0 ? (
-                        <>
-                          <div className="gantt-seg seg-slate" style={{ width: "10%" }}>
-                            PARK
-                          </div>
-                          <div className="gantt-seg seg-emerald" style={{ width: "15%" }}>
-                            #4829
-                          </div>
-                          <div className="gantt-seg seg-emerald" style={{ width: "18%" }}>
-                            #4833
-                          </div>
-                          <div className="gantt-seg seg-amber" style={{ width: "10%" }}>
-                            ETA
-                          </div>
-                          <div className="gantt-seg seg-emerald" style={{ width: "47%" }}>
-                            {resolution?.ro_id || "RO #4821"} COMPLETED SAME DAY
-                          </div>
-                        </>
-                      ) : (
-                        <div className="gantt-seg seg-amber" style={{ width: "100%" }}>
-                          SAFE EXCEPTION PATH · EXISTING SCHEDULE PRESERVED · HUMAN ESCALATION
-                        </div>
-                      )}
-                    </div>
+                  <div className="sms-bubble">
+                    {resolution?.customer_sms?.message ||
+                      "Part BC-902 sourced from Sister Store #3 (45m courier). Zero delay to 5:00 PM pickup."}
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      marginTop: 12,
+                      gap: 8,
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span className="badge badge-slate">
+                      {resolution?.customer_sms?.pickup_promise || "Same Day · 5:00 PM"}
+                    </span>
+                    <button
+                      className={`btn btn-sm ${smsConfirmed ? "" : "btn-primary"}`}
+                      onClick={() => {
+                        setSmsConfirmed(true);
+                        showToast("Customer Replied: OK", "Digital service approval logged to RO timeline.");
+                      }}
+                    >
+                      {smsConfirmed
+                        ? "Customer Acknowledged ✓"
+                        : resolution?.customer_sms?.cta_label || "Simulate Customer Reply"}
+                    </button>
                   </div>
                 </div>
               </div>
 
-              {/* Chaos Trigger Quick Grid */}
+              {/* Feature #6: Custom Shortage Lab + Chaos Trigger */}
               <div className="card" style={{ marginBottom: 18 }}>
                 <div className="card-header">
                   <div>
                     <div className="card-eyebrow">
-                      ONE-CLICK CHAOS TRIGGER · LIVE SCENARIO SIMULATOR
+                      ONE-CLICK CHAOS TRIGGER &amp; CUSTOM SHORTAGE LAB
                     </div>
                     <div style={{ fontSize: 12.5, color: "var(--ink-muted)", marginTop: 2 }}>
-                      Inject edge cases directly into the FastAPI + LangGraph pipeline and observe
-                      deterministic guardrails.
+                      Inject Slide 5 failure scenarios or configure custom bay/rate/ETA parameters.
                     </div>
                   </div>
-                  {resolution?.guardrail_triggered && (
-                    <span className="badge badge-slate">{resolution.guardrail_triggered}</span>
-                  )}
+                  <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                    <button
+                      className={`btn btn-sm ${customOpen ? "btn-primary" : ""}`}
+                      onClick={() => setCustomOpen((v) => !v)}
+                    >
+                      <Sliders size={12} /> {customOpen ? "Hide Custom Lab" : "Custom Shortage Lab"}
+                    </button>
+                    {resolution?.guardrail_triggered && (
+                      <span className="badge badge-slate">{resolution.guardrail_triggered}</span>
+                    )}
+                  </div>
                 </div>
+
+                {customOpen && (
+                  <div
+                    style={{
+                      background: "var(--bg-subtle)",
+                      border: "1px solid var(--border-strong)",
+                      borderRadius: 10,
+                      padding: 14,
+                      marginBottom: 14,
+                      display: "grid",
+                      gridTemplateColumns: "repeat(6, minmax(0, 1fr))",
+                      gap: 10,
+                      alignItems: "end",
+                    }}
+                  >
+                    <label style={{ fontSize: 11.5 }}>
+                      Bay
+                      <select
+                        className="select-input"
+                        style={{ width: "100%", marginTop: 4 }}
+                        value={customForm.bayId}
+                        onChange={(e) => setCustomForm({ ...customForm, bayId: e.target.value })}
+                      >
+                        {(dashboard?.bays || []).map((b) => (
+                          <option key={b.id} value={b.id}>
+                            {b.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label style={{ fontSize: 11.5 }}>
+                      Duration (min)
+                      <input
+                        className="input-text"
+                        type="number"
+                        min={30}
+                        max={480}
+                        style={{ marginTop: 4 }}
+                        value={customForm.durationMinutes}
+                        onChange={(e) =>
+                          setCustomForm({ ...customForm, durationMinutes: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label style={{ fontSize: 11.5 }}>
+                      Labour ($/h)
+                      <input
+                        className="input-text"
+                        type="number"
+                        min={50}
+                        max={400}
+                        style={{ marginTop: 4 }}
+                        value={customForm.labourRate}
+                        onChange={(e) =>
+                          setCustomForm({ ...customForm, labourRate: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label style={{ fontSize: 11.5 }}>
+                      Courier ($)
+                      <input
+                        className="input-text"
+                        type="number"
+                        min={0}
+                        max={250}
+                        style={{ marginTop: 4 }}
+                        value={customForm.courierFee}
+                        onChange={(e) =>
+                          setCustomForm({ ...customForm, courierFee: e.target.value })
+                        }
+                      />
+                    </label>
+                    <label style={{ fontSize: 11.5 }}>
+                      ETA (min)
+                      <input
+                        className="input-text"
+                        type="number"
+                        min={15}
+                        max={180}
+                        style={{ marginTop: 4 }}
+                        value={customForm.etaMinutes}
+                        onChange={(e) =>
+                          setCustomForm({ ...customForm, etaMinutes: e.target.value })
+                        }
+                      />
+                    </label>
+                    <button
+                      className="btn btn-primary"
+                      disabled={loading}
+                      onClick={() => runScenario("custom_shortage", "RO #4821", customForm)}
+                    >
+                      <Play size={13} /> Solve Custom
+                    </button>
+                  </div>
+                )}
 
                 <div className="chaos-grid">
                   {GUARDRAIL_SCENARIOS.map((g) => (
@@ -761,7 +1121,6 @@ export default function App() {
                     <span className="badge badge-slate">3-Store Geo Ranker</span>
                   </div>
 
-                  {/* Clean SVG Network Diagram */}
                   <div
                     style={{
                       background: "var(--bg-subtle)",
@@ -772,7 +1131,6 @@ export default function App() {
                     }}
                   >
                     <svg viewBox="0 0 640 155" style={{ width: "100%", height: "auto" }}>
-                      {/* Edges */}
                       <line
                         x1="120"
                         y1="78"
@@ -783,12 +1141,8 @@ export default function App() {
                             ? "var(--emerald)"
                             : "var(--border-strong)"
                         }
-                        strokeWidth={
-                          resolution?.selected_store?.store_id === "STORE-03" ? 3 : 1.5
-                        }
-                        strokeDasharray={
-                          resolution?.selected_store?.store_id === "STORE-03" ? "0" : "5 4"
-                        }
+                        strokeWidth={resolution?.selected_store?.store_id === "STORE-03" ? 3 : 1.5}
+                        strokeDasharray={resolution?.selected_store?.store_id === "STORE-03" ? "0" : "5 4"}
                       />
                       <line
                         x1="120"
@@ -813,30 +1167,17 @@ export default function App() {
                             ? "var(--crimson)"
                             : "var(--border-hairline)"
                         }
-                        strokeWidth={
-                          resolution?.outcome === "VENDOR_BACKORDER_HANDOFF" ? 2.5 : 1
-                        }
+                        strokeWidth={resolution?.outcome === "VENDOR_BACKORDER_HANDOFF" ? 2.5 : 1}
                         strokeDasharray="4 4"
                       />
-
-                      {/* Local Store #1 */}
-                      <rect
-                        x="14"
-                        y="46"
-                        width="160"
-                        height="64"
-                        rx="8"
-                        fill="var(--bg-card)"
-                        stroke="var(--ink-muted)"
-                      />
+                      <rect x="14" y="46" width="160" height="64" rx="8" fill="var(--bg-card)" stroke="var(--ink-muted)" />
                       <text x="26" y="70" fill="var(--ink-primary)" fontSize="12" fontWeight="700">
-                        Store #1 · Bay 04
+                        Store #1 · {resolution?.bay_id || "BAY-04"}
                       </text>
                       <text x="26" y="88" fill="var(--crimson)" fontSize="11" fontFamily="monospace">
                         {resolution?.part_id || "BC-902"}: 0 local
                       </text>
 
-                      {/* Sister Store #3 */}
                       <rect
                         x="260"
                         y="8"
@@ -858,19 +1199,11 @@ export default function App() {
                         Sister Store #3 (6.2 mi)
                       </text>
                       <text x="274" y="48" fill="var(--emerald)" fontSize="11" fontFamily="monospace">
-                        $18 · 45m ETA · 2 avail
+                        ${resolution?.selected_store?.store_id === "STORE-03" ? resolution.selected_store.courier_fee : 18} ·{" "}
+                        {resolution?.selected_store?.store_id === "STORE-03" ? resolution.selected_store.eta_minutes : 45}m ETA
                       </text>
 
-                      {/* Sister Store #2 */}
-                      <rect
-                        x="260"
-                        y="94"
-                        width="195"
-                        height="54"
-                        rx="8"
-                        fill="var(--bg-card)"
-                        stroke="var(--border-strong)"
-                      />
+                      <rect x="260" y="94" width="195" height="54" rx="8" fill="var(--bg-card)" stroke="var(--border-strong)" />
                       <text x="274" y="116" fill="var(--ink-primary)" fontSize="12" fontWeight="700">
                         Sister Store #2 (11.8 mi)
                       </text>
@@ -878,7 +1211,6 @@ export default function App() {
                         $29 · 65m ETA · 1 avail
                       </text>
 
-                      {/* OEM Vendor */}
                       <rect
                         x="490"
                         y="48"
@@ -918,9 +1250,7 @@ export default function App() {
                       {(resolution?.schedule_after || []).map((row, idx) => (
                         <tr key={idx}>
                           <td style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>{row.slot}</td>
-                          <td style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>
-                            {row.ro_id}
-                          </td>
+                          <td style={{ fontFamily: "var(--font-mono)", fontWeight: 600 }}>{row.ro_id}</td>
                           <td>
                             <span
                               className={
@@ -983,9 +1313,7 @@ export default function App() {
                             {st.status} · {st.duration_ms}ms
                           </span>
                         </div>
-                        <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>
-                          {st.summary}
-                        </div>
+                        <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>{st.summary}</div>
                       </div>
                     ))}
                   </div>
@@ -1063,15 +1391,12 @@ export default function App() {
                       <div className="pipeline-io">
                         <strong>Out:</strong> {node.outText}
                       </div>
-                      {st && (
-                        <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>{st.summary}</div>
-                      )}
+                      {st && <div style={{ fontSize: 12, color: "var(--ink-secondary)" }}>{st.summary}</div>}
                     </div>
                   );
                 })}
               </div>
 
-              {/* 20-Bay Service Floor + Inspector */}
               <div className="split-12">
                 <div className="card">
                   <div className="card-header">
@@ -1137,9 +1462,7 @@ export default function App() {
                 <div className="card">
                   <div className="card-header">
                     <div className="card-eyebrow">BAY INSPECTOR</div>
-                    <span className="badge badge-slate">
-                      {selectedBayDetail?.label || "Bay 04"}
-                    </span>
+                    <span className="badge badge-slate">{selectedBayDetail?.label || "Bay 04"}</span>
                   </div>
                   {selectedBayDetail ? (
                     <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -1192,7 +1515,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 3-Store Inventory Matrix */}
               <div className="card">
                 <div className="card-header">
                   <div className="card-eyebrow">
@@ -1215,9 +1537,7 @@ export default function App() {
                   <tbody>
                     {(dashboard?.inventory || []).map((inv) => (
                       <tr key={inv.id}>
-                        <td style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>
-                          {inv.part_id}
-                        </td>
+                        <td style={{ fontFamily: "var(--font-mono)", fontWeight: 700 }}>{inv.part_id}</td>
                         <td>
                           {inv.part_name}{" "}
                           {inv.safety_critical && (
@@ -1247,9 +1567,64 @@ export default function App() {
             </>
           )}
 
-          {/* VIEW 3: GUARDRAILS, LOCKS & ISO/IEC 42001 AUDIT */}
+          {/* VIEW 3: GUARDRAILS, CONCURRENCY RACE TEST & ISO/IEC 42001 AUDIT */}
           {activeView === "guardrails" && (
             <>
+              {/* Feature #4: Concurrent Race-Condition Stress Test */}
+              <div className="card" style={{ marginBottom: 18 }}>
+                <div className="card-header">
+                  <div>
+                    <div className="card-eyebrow">
+                      CONCURRENCY RACE-CONDITION STRESS TEST (2 BAYS VS. LAST 1 UNIT)
+                    </div>
+                    <div style={{ fontSize: 12.5, color: "var(--ink-muted)", marginTop: 2 }}>
+                      Fires two simultaneous backend threads competing for the last 1 BC-902 unit at
+                      Sister Store #3 under SQLite BEGIN IMMEDIATE row locking.
+                    </div>
+                  </div>
+                  <button className="btn btn-primary" disabled={loading} onClick={runRaceTest}>
+                    <Zap size={13} /> Fire Simultaneous Requests (Bay 04 vs Bay 09)
+                  </button>
+                </div>
+
+                {raceResult && (
+                  <div className="split-2" style={{ marginBottom: 0 }}>
+                    {raceResult.results.map((r, idx) => (
+                      <div
+                        key={idx}
+                        className={r.status === "LOCK_ACQUIRED" ? "card-emerald" : "card-slate"}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            marginBottom: 6,
+                          }}
+                        >
+                          <strong style={{ fontFamily: "var(--font-mono)", fontSize: 12 }}>
+                            {r.worker} ({r.ro_id})
+                          </strong>
+                          <span
+                            className={
+                              r.status === "LOCK_ACQUIRED" ? "badge badge-emerald" : "badge badge-slate"
+                            }
+                          >
+                            {r.status} · {r.elapsed_ms}ms
+                          </span>
+                        </div>
+                        <div style={{ fontSize: 13 }}>{r.assigned_store}</div>
+                        {r.lock_id && (
+                          <div style={{ fontFamily: "var(--font-mono)", fontSize: 11.5, marginTop: 4 }}>
+                            Lock ID: {r.lock_id} (10-min TTL)
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="card" style={{ marginBottom: 18 }}>
                 <div className="card-header">
                   <div className="card-eyebrow">
@@ -1383,11 +1758,20 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Feature #5: Exportable ISO/IEC 42001 Audit Trail */}
               <div className="card">
                 <div className="card-header">
                   <div className="card-eyebrow">
                     <ShieldCheck size={13} style={{ verticalAlign: "middle", marginRight: 6 }} />
                     ISO/IEC 42001 AUDIT TRAIL
+                  </div>
+                  <div style={{ display: "flex", gap: 8 }}>
+                    <a className="btn btn-sm" href="/api/audit-logs/export?format=csv" download>
+                      <Download size={12} /> Export CSV
+                    </a>
+                    <a className="btn btn-sm" href="/api/audit-logs/export?format=json" download>
+                      <Download size={12} /> Export JSON
+                    </a>
                   </div>
                 </div>
                 <table className="data-table">
@@ -1621,6 +2005,84 @@ export default function App() {
         </div>
       </div>
 
+      {/* FEATURE #1: AI SERVICE ADVISOR COPILOT DRAWER */}
+      {copilotOpen && (
+        <div className="drawer-backdrop" onClick={() => setCopilotOpen(false)}>
+          <div className="copilot-drawer" onClick={(e) => e.stopPropagation()}>
+            <div className="card-header" style={{ marginBottom: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Bot size={18} style={{ color: "var(--emerald)" }} />
+                <strong>Service Advisor Copilot</strong>
+              </div>
+              <button className="btn btn-sm" onClick={() => setCopilotOpen(false)}>
+                <X size={14} />
+              </button>
+            </div>
+
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+              {COPILOT_PROMPTS.map((p) => (
+                <button key={p} className="btn btn-sm" onClick={() => sendCopilot(p)}>
+                  {p}
+                </button>
+              ))}
+            </div>
+
+            <div className="copilot-messages">
+              {copilotMessages.map((m, idx) => (
+                <div key={idx} className={`msg-bubble ${m.role === "user" ? "msg-user" : "msg-bot"}`}>
+                  <div>{m.text}</div>
+                  {m.facts?.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 8 }}>
+                      {m.facts.map((f, j) => (
+                        <span key={j} className="badge badge-slate" style={{ textTransform: "none" }}>
+                          {f}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {m.action && (
+                    <div style={{ marginTop: 8 }}>
+                      <button
+                        className="btn btn-primary btn-sm"
+                        onClick={() => {
+                          if (m.action.type === "resolve") {
+                            runScenario(m.action.scenario, m.action.ro_id);
+                          } else if (m.action.type === "race_test") {
+                            setActiveView("guardrails");
+                            runRaceTest();
+                          }
+                          setCopilotOpen(false);
+                        }}
+                      >
+                        <Play size={12} /> {m.action.label}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                sendCopilot();
+              }}
+              style={{ display: "flex", gap: 8, paddingTop: 10, borderTop: "1px solid var(--border-hairline)" }}
+            >
+              <input
+                className="input-text"
+                placeholder="Ask about Store #3, math, atomic locks, or RO #4821..."
+                value={copilotInput}
+                onChange={(e) => setCopilotInput(e.target.value)}
+              />
+              <button className="btn btn-primary" type="submit">
+                <Send size={14} />
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* TOAST NOTIFICATION */}
       {toast && (
         <div
@@ -1637,9 +2099,7 @@ export default function App() {
           )}
           <div>
             <div style={{ fontWeight: 700, fontSize: 12.5 }}>{toast.title}</div>
-            <div style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 2 }}>
-              {toast.detail}
-            </div>
+            <div style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 2 }}>{toast.detail}</div>
           </div>
         </div>
       )}

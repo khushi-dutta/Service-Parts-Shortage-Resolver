@@ -13,14 +13,30 @@ class ResolveRequest(BaseModel):
         description=(
             "One of: bay04_standard, no_stock_sisters, outdated_inventory, "
             "duplicate_reservation, transfer_above_75, safety_critical_vip, "
-            "no_feasible_schedule, arc_api_unavailable"
+            "no_feasible_schedule, arc_api_unavailable, custom_shortage"
         ),
     )
+    custom_bay_id: Optional[str] = None
+    custom_duration_minutes: Optional[int] = Field(default=None, ge=30, le=480)
+    custom_labour_rate: Optional[float] = Field(default=None, ge=50.0, le=500.0)
+    custom_courier_fee: Optional[float] = Field(default=None, ge=0.0, le=300.0)
+    custom_eta_minutes: Optional[int] = Field(default=None, ge=10, le=240)
 
 
 class ManagerDecisionRequest(BaseModel):
     approver_id: str = Field(default="MGR-T1-409 (K. Dutta)")
     comment: Optional[str] = None
+
+
+class CopilotRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=600)
+    ro_id: str = Field(default="RO #4821")
+
+
+class CopilotResponse(BaseModel):
+    answer: str
+    cited_facts: List[str]
+    suggested_action: Optional[Dict[str, Any]] = None
 
 
 class EconomicsParams(BaseModel):
@@ -71,3 +87,4 @@ class ResolutionResult(BaseModel):
     constraints_checked: List[str]
     approver_id: Optional[str] = None
     dlq_event_id: Optional[int] = None
+    customer_sms: Dict[str, Any] = {}

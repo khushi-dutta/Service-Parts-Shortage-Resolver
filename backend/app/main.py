@@ -1,17 +1,25 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import csv
+import io
 import json
 from pathlib import Path
-from typing import Any, Dict, Generator, List
+from typing import Any, Dict, Generator
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
-from .agents import _expire_stale_locks, run_resolver_pipeline
+from .agents import (
+    _expire_stale_locks,
+    answer_copilot_query,
+    run_autopilot_tick,
+    run_concurrent_race_test,
+    run_resolver_pipeline,
+)
 from .database import (
     AuditLog,
     DeadLetterEvent,
@@ -25,7 +33,14 @@ from .database import (
     init_db,
     utcnow,
 )
-from .models import EconomicsParams, ManagerDecisionRequest, ResolutionResult, ResolveRequest
+from .models import (
+    CopilotRequest,
+    CopilotResponse,
+    EconomicsParams,
+    ManagerDecisionRequest,
+    ResolutionResult,
+    ResolveRequest,
+)
 from .seed import seed_database
 
 
@@ -42,8 +57,8 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Service Parts Shortage Resolver",
-    description="Agentic AI System for Autonomous Inventory Sourcing & Service Bay Recovery (Tekion ARC & T1)",
-    version="1.0.0",
+    description="Agentic AI System for Autonomous Inventory Sourcing & Service Bay Recovery",
+    version="1.1.0",
     lifespan=lifespan,
 )
 
@@ -106,7 +121,15 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
             }
         )
 
-    total_saved = round(sum(a.net_savings_usd for a in db.query(AuditLog).all()), 2)
+    all_audits = db.query(AuditLog).all()
+    total_saved = round(sum(a.net_savings_usd for a in all_audits), 2)
+
+    stalled_count = sum(1 for b in bays if b.status == "STALLED")
+    recovered_count = sum(1 for b in bays if b.status in ("RECOVERED", "LOCKED_VIP"))
+    total_bays = max(1, len(bays))
+    bay_utilization_pct = round(((total_bays - stalled_count) / total_bays) * 100, 1)
+    tech_efficiency_pct = round(min(99.0, 86.0 + recovered_count * 4.5 - stalled_count * 5.0), 1)
+    csi_risk_score = "LOW" if stalled_count == 0 else ("MODERATE" if stalled_count == 1 else "ELEVATED")
 
     return {
         "stores": [
@@ -210,6 +233,11 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
             for d in dlq
         ],
         "cumulative_net_saved_usd": total_saved,
+        "fixed_ops_kpis": {
+            "bay_utilization_pct": bay_utilization_pct,
+            "tech_efficiency_pct": tech_efficiency_pct,
+            "csi_risk_score": csi_risk_score,
+        },
     }
 
 
@@ -222,9 +250,96 @@ def resolve_shortage(req: ResolveRequest, db: Session = Depends(get_db)) -> Reso
             part_id=req.part_id,
             qty=req.qty,
             scenario=req.scenario,
+            custom_bay_id=req.custom_bay_id,
+            custom_duration_minutes=req.custom_duration_minutes,
+            custom_labour_rate=req.custom_labour_rate,
+            custom_courier_fee=req.custom_courier_fee,
+            custom_eta_minutes=req.custom_eta_minutes,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/copilot", response_model=CopilotResponse)
+def copilot_chat(req: CopilotRequest, db: Session = Depends(get_db)) -> CopilotResponse:
+    return answer_copilot_query(db=db, question=req.question, ro_id=req.ro_id)
+
+
+@app.post("/api/autopilot/tick")
+def autopilot_tick(tick_index: int = Query(default=0, ge=0), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    return run_autopilot_tick(db=db, tick_index=tick_index)
+
+
+@app.post("/api/stress/race-condition")
+def stress_race_condition(db: Session = Depends(get_db)) -> Dict[str, Any]:
+    return run_concurrent_race_test(db=db)
+
+
+@app.get("/api/audit-logs/export")
+def export_audit_logs(format: str = Query(default="csv"), db: Session = Depends(get_db)):
+    audits = db.query(AuditLog).order_by(AuditLog.id.desc()).all()
+    if format.lower() == "json":
+        payload = [
+            {
+                "run_id": a.run_id,
+                "timestamp": a.timestamp.isoformat(),
+                "ro_id": a.ro_id,
+                "bay_id": a.bay_id,
+                "part_id": a.part_id,
+                "scenario_type": a.scenario_type,
+                "outcome": a.outcome,
+                "decision_latency_ms": a.decision_latency_ms,
+                "net_savings_usd": a.net_savings_usd,
+                "approver_id": a.approver_id,
+                "constraints_checked": json.loads(a.constraints_checked),
+                "rationale": a.rationale,
+            }
+            for a in audits
+        ]
+        return JSONResponse(
+            content=payload,
+            headers={"Content-Disposition": "attachment; filename=iso42001_audit_log.json"},
+        )
+
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(
+        [
+            "run_id",
+            "timestamp",
+            "ro_id",
+            "bay_id",
+            "part_id",
+            "scenario_type",
+            "outcome",
+            "decision_latency_ms",
+            "net_savings_usd",
+            "approver_id",
+            "rationale",
+        ]
+    )
+    for a in audits:
+        writer.writerow(
+            [
+                a.run_id,
+                a.timestamp.isoformat(),
+                a.ro_id,
+                a.bay_id,
+                a.part_id,
+                a.scenario_type,
+                a.outcome,
+                a.decision_latency_ms,
+                a.net_savings_usd,
+                a.approver_id or "",
+                a.rationale,
+            ]
+        )
+    buf.seek(0)
+    return StreamingResponse(
+        iter([buf.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=iso42001_audit_log.csv"},
+    )
 
 
 @app.post("/api/locks/{lock_id}/approve")
@@ -320,7 +435,6 @@ def calculate_economics(params: EconomicsParams) -> Dict[str, Any]:
     }
 
 
-# Serve built React frontend if dist exists
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if FRONTEND_DIST.exists():
     assets_dir = FRONTEND_DIST / "assets"
