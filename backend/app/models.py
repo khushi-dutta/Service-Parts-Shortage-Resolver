@@ -42,6 +42,8 @@ class CopilotResponse(BaseModel):
     answer: str
     cited_facts: List[str]
     suggested_action: Optional[Dict[str, Any]] = None
+    mode: str = "offline_grounded"
+    tools_invoked: List[str] = []
 
 
 class EconomicsParams(BaseModel):
@@ -52,6 +54,11 @@ class EconomicsParams(BaseModel):
     labour_rate: float = Field(default=165.0, ge=50.0, le=500.0)
     recovery_rate_min: float = Field(default=0.65, ge=0.1, le=1.0)
     recovery_rate_max: float = Field(default=0.75, ge=0.1, le=1.0)
+
+
+class CustomerSmsAckRequest(BaseModel):
+    ro_id: str = Field(..., min_length=2, max_length=32)
+    run_id: Optional[str] = Field(default=None, max_length=48)
 
 
 class AgentStepTrace(BaseModel):
@@ -93,3 +100,6 @@ class ResolutionResult(BaseModel):
     approver_id: Optional[str] = None
     dlq_event_id: Optional[int] = None
     customer_sms: Dict[str, Any] = {}
+    solver_telemetry: Dict[str, Any] = {}
+    thread_id: Optional[str] = None
+    interrupted: bool = False

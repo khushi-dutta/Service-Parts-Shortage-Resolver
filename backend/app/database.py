@@ -168,6 +168,15 @@ class DeadLetterEvent(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+class WorkflowThread(Base):
+    __tablename__ = "workflow_threads"
+
+    lock_id = Column(String(48), primary_key=True)
+    run_id = Column(String(48), nullable=False, index=True)
+    ro_id = Column(String(32), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
 

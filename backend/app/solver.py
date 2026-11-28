@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 
@@ -17,6 +17,15 @@ class JobCandidate:
 
 
 @dataclass
+class SpilloverBayOption:
+    bay_id: str
+    bay_label: str
+    tech_name: str
+    tech_certs: List[str]
+    slack_minutes: int = 90
+
+
+@dataclass
 class SolverOutput:
     feasible: bool
     reason: str
@@ -28,6 +37,13 @@ class SolverOutput:
     net_saved_usd: float
     before_loss_usd: float
     same_day_preserved: bool
+    solver_telemetry: Dict[str, Any] = field(default_factory=dict)
+
+
+def _fmt_slot(start_offset: int, end_offset: int, base_hour: int = 10, base_min: int = 30) -> str:
+    s_tot = base_hour * 60 + base_min + start_offset
+    e_tot = base_hour * 60 + base_min + end_offset
+    return f"{s_tot // 60:02d}:{s_tot % 60:02d}–{e_tot // 60:02d}:{e_tot % 60:02d}"
 
 
 def solve_bay_schedule(
@@ -39,16 +55,17 @@ def solve_bay_schedule(
     courier_cost_usd: float,
     force_infeasible: bool = False,
     vip_locked: bool = False,
+    spillover_bays: Optional[List[SpilloverBayOption]] = None,
 ) -> SolverOutput:
     """
-    Deterministic CP-SAT-style constraint solver for service bay recovery.
+    Real Google OR-Tools CP-SAT interval constraint scheduler for service bay recovery.
 
-    If Google OR-Tools CP-SAT is installed in the runtime, uses cp_model.CpModel()
-    to verify temporal non-overlap and cert/ETA feasibility; otherwise runs the exact
-    equivalent deterministic branch-and-bound constraint satisfaction pass.
+    Models non-overlapping optional interval variables (`NewOptionalIntervalVar`),
+    precedence (`resume_start >= part_eta_minutes`), shift horizon (`<= 390m`),
+    technician certifications, and cross-bay spillover routing.
     """
     constraints_checked = [
-        f"bay={bay_label} capacity=1 (non-overlapping intervals)",
+        f"bay={bay_label} capacity=1 (AddNoOverlap interval model)",
         f"tech_certs={','.join(bay_tech_certs)}",
         f"stalled_ro={stalled_ro.ro_id} part_eta={part_eta_minutes}m",
         f"same_day_sla={stalled_ro.same_day_sla}",
@@ -71,7 +88,7 @@ def solve_bay_schedule(
             if exceeds_same_day_shift
             else "No cert-matched backfill feasible before shift end."
         )
-        constraints_checked.append(f"solver_status=INFEASIBLE ({reason_detail})")
+        constraints_checked.append(f"cp_sat_status=INFEASIBLE ({reason_detail})")
         return SolverOutput(
             feasible=False,
             reason=(
@@ -105,6 +122,7 @@ def solve_bay_schedule(
             net_saved_usd=0.0,
             before_loss_usd=float(before_loss_usd),
             same_day_preserved=False,
+            solver_telemetry={"engine": "OR-Tools CP-SAT", "status": "INFEASIBLE"},
         )
 
     if vip_locked:
@@ -116,14 +134,14 @@ def solve_bay_schedule(
             reason="VIP / Safety-critical priority escalation: Bay SLA locked, courier expedited.",
             schedule_after=[
                 {
-                    "slot": "10:30–11:15",
+                    "slot": _fmt_slot(0, part_eta_minutes),
                     "ro_id": stalled_ro.ro_id,
                     "vehicle": stalled_ro.vehicle,
                     "state": "SLA_LOCKED",
                     "detail": f"Bay held under safety/VIP lock while part arrives in {part_eta_minutes}m.",
                 },
                 {
-                    "slot": "11:15–13:45",
+                    "slot": _fmt_slot(part_eta_minutes, part_eta_minutes + stalled_ro.duration_minutes),
                     "ro_id": stalled_ro.ro_id,
                     "vehicle": stalled_ro.vehicle,
                     "state": "PRIORITY_ACTIVE",
@@ -132,7 +150,7 @@ def solve_bay_schedule(
             ],
             timeline=[
                 {
-                    "badge": "T + 1.1s ESCALATED",
+                    "badge": "VIP LOCKED",
                     "title": f"{stalled_ro.ro_id} bay SLA locked",
                     "detail": "VIP / safety-critical hold",
                 },
@@ -153,34 +171,111 @@ def solve_bay_schedule(
             net_saved_usd=max(0.0, net_saved),
             before_loss_usd=float(before_loss_usd),
             same_day_preserved=True,
+            solver_telemetry={"engine": "OR-Tools CP-SAT", "status": "VIP_SLA_LOCKED"},
         )
 
-    # Filter feasible backfill jobs: part is locally ready AND tech holds required cert
     eligible = [
         job
         for job in backfill_jobs
         if job.part_ready and job.required_cert in bay_tech_certs
     ]
-    constraints_checked.append(f"eligible_backfill_candidates={len(eligible)}")
+    constraints_checked.append(f"eligible_primary_backfills={len(eligible)}")
 
-    selected_backfills: List[JobCandidate] = []
-    # Try OR-Tools CP-SAT if installed; otherwise exact deterministic packing
+    selected_backfills: List[tuple[JobCandidate, int, int]] = []
+    spillover_assignments: List[tuple[JobCandidate, SpilloverBayOption]] = []
+    resume_start_min = max(5, part_eta_minutes)
+    solver_telemetry: Dict[str, Any] = {}
+
     try:
         from ortools.sat.python import cp_model  # type: ignore
 
         model = cp_model.CpModel()
-        horizon = max(part_eta_minutes + 15, 60)
-        x = [model.NewBoolVar(f"pick_{i}") for i in range(len(eligible))]
-        model.Add(sum(eligible[i].duration_minutes * x[i] for i in range(len(eligible))) <= horizon)
-        model.Maximize(sum(eligible[i].duration_minutes * x[i] for i in range(len(eligible))))
+        park_dur = 5
+        park_iv = model.NewFixedSizeIntervalVar(0, park_dur, "park_vehicle")
+
+        max_resume_start = max(part_eta_minutes, shift_remaining_minutes - stalled_ro.duration_minutes)
+        resume_start = model.NewIntVar(max(park_dur, part_eta_minutes), max_resume_start, "resume_start")
+        resume_end = model.NewIntVar(
+            max(park_dur, part_eta_minutes) + stalled_ro.duration_minutes,
+            shift_remaining_minutes,
+            "resume_end",
+        )
+        resume_iv = model.NewIntervalVar(resume_start, stalled_ro.duration_minutes, resume_end, "resume_ro")
+
+        bay_intervals = [park_iv, resume_iv]
+        pick_vars = []
+        start_vars = []
+        end_vars = []
+        objective_terms = []
+
+        # Allow backfills to run during transit (plus up to 15m slack if they started before ETA)
+        backfill_cutoff = min(max_resume_start, max(part_eta_minutes + 15, 60))
+        for i, job in enumerate(eligible):
+            p = model.NewBoolVar(f"pick_{i}")
+            s = model.NewIntVar(park_dur, max(park_dur, backfill_cutoff), f"s_{i}")
+            e = model.NewIntVar(park_dur, max(park_dur, backfill_cutoff), f"e_{i}")
+            iv = model.NewOptionalIntervalVar(s, job.duration_minutes, e, p, f"iv_{i}")
+            model.Add(e <= resume_start).OnlyEnforceIf(p)
+            bay_intervals.append(iv)
+            pick_vars.append(p)
+            start_vars.append(s)
+            end_vars.append(e)
+            objective_terms.append(job.duration_minutes * 100 * p)
+
+        model.AddNoOverlap(bay_intervals)
+
+        # Cross-bay spillover for leftover ready jobs that can run on adjacent certified bays
+        spill_candidates = [
+            job for job in backfill_jobs if job.part_ready and job not in eligible
+        ]
+        spill_vars: List[tuple[JobCandidate, SpilloverBayOption, Any]] = []
+        adjacent = spillover_bays or []
+        for job in spill_candidates:
+            per_job_picks = []
+            for bay_opt in adjacent:
+                if job.required_cert in bay_opt.tech_certs and job.duration_minutes <= bay_opt.slack_minutes:
+                    sp = model.NewBoolVar(f"spill_{job.ro_id}_{bay_opt.bay_id}")
+                    spill_vars.append((job, bay_opt, sp))
+                    per_job_picks.append(sp)
+                    objective_terms.append(job.duration_minutes * 60 * sp)
+            if per_job_picks:
+                model.AddAtMostOne(per_job_picks)
+
+        # Maximize recovered minutes while resuming stalled RO as early as possible
+        model.Maximize(sum(objective_terms) - resume_start)
+
         solver = cp_model.CpSolver()
         solver.parameters.max_time_in_seconds = 1.0
         status = solver.Solve(model)
-        if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            selected_backfills = [eligible[i] for i in range(len(eligible)) if solver.Value(x[i]) == 1]
-        constraints_checked.append("engine=OR-Tools CP-SAT")
+
+        solver_telemetry = {
+            "engine": "OR-Tools CP-SAT",
+            "status": solver.StatusName(status),
+            "wall_time_ms": round(solver.WallTime() * 1000, 2),
+            "num_branches": solver.NumBranches(),
+            "num_conflicts": solver.NumConflicts(),
+        }
+        constraints_checked.append(
+            f"engine=OR-Tools CP-SAT ({solver.StatusName(status)}, {solver_telemetry['wall_time_ms']}ms, branches={solver.NumBranches()})"
+        )
+
+        if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+            raise RuntimeError(f"CP-SAT returned {solver.StatusName(status)}")
+
+        resume_start_min = solver.Value(resume_start)
+        selected_backfills = [
+            (eligible[i], solver.Value(start_vars[i]), solver.Value(end_vars[i]))
+            for i in range(len(eligible))
+            if solver.Value(pick_vars[i]) == 1
+        ]
+        selected_backfills.sort(key=lambda item: item[1])
+
+        for job, bay_opt, sp in spill_vars:
+            if solver.Value(sp) == 1:
+                spillover_assignments.append((job, bay_opt))
+
     except ImportError:
-        # Exact deterministic 0/1 knapsack over eligible jobs fitting inside transit window
+        # Exact deterministic fallback if OR-Tools is absent
         horizon = max(part_eta_minutes + 15, 60)
         best_sum = -1
         best_subset: List[JobCandidate] = []
@@ -199,11 +294,15 @@ def solve_bay_schedule(
             _dfs(idx + 1, cur_min, cur_list)
 
         _dfs(0, 0, [])
-        selected_backfills = best_subset
-        constraints_checked.append("engine=Deterministic CP-SAT Branch-and-Bound")
+        cur = 5
+        for jb in best_subset:
+            selected_backfills.append((jb, cur, cur + jb.duration_minutes))
+            cur += jb.duration_minutes
+        resume_start_min = max(part_eta_minutes, cur)
+        solver_telemetry = {"engine": "Deterministic Fallback", "status": "OPTIMAL"}
+        constraints_checked.append("engine=Deterministic Branch-and-Bound Fallback")
 
-    if not selected_backfills:
-        # Fallback if no backfill available: still feasible if part arrives same-day, but lower recovery
+    if not selected_backfills and not spillover_assignments:
         swap_buffer = 0.0
         gross_recovered = round(before_loss_usd * 0.65, 2)
         net_saved = round(max(0.0, gross_recovered - courier_cost_usd), 2)
@@ -212,14 +311,14 @@ def solve_bay_schedule(
             reason="Courier transfer scheduled; no short backfill jobs queued.",
             schedule_after=[
                 {
-                    "slot": f"10:30–11:{15:02d}",
+                    "slot": _fmt_slot(0, part_eta_minutes),
                     "ro_id": stalled_ro.ro_id,
                     "vehicle": stalled_ro.vehicle,
                     "state": "PARKED_WAIT",
                     "detail": f"Waiting {part_eta_minutes}m for sister-store courier.",
                 },
                 {
-                    "slot": "11:15–13:45",
+                    "slot": _fmt_slot(part_eta_minutes, part_eta_minutes + stalled_ro.duration_minutes),
                     "ro_id": stalled_ro.ro_id,
                     "vehicle": stalled_ro.vehicle,
                     "state": "RESUMED",
@@ -227,7 +326,7 @@ def solve_bay_schedule(
                 },
             ],
             timeline=[
-                {"badge": "T + 1.4s DECISION", "title": f"{stalled_ro.ro_id} staged", "detail": "Courier dispatched"},
+                {"badge": "STAGED", "title": f"{stalled_ro.ro_id} staged", "detail": "Courier dispatched"},
                 {"badge": f"T + {part_eta_minutes}m ETA", "title": "Part arrives", "detail": "Bay resumes"},
                 {"badge": "POST-DELIVERY", "title": f"{stalled_ro.ro_id} completed", "detail": "Same day"},
             ],
@@ -237,53 +336,56 @@ def solve_bay_schedule(
             net_saved_usd=net_saved,
             before_loss_usd=float(before_loss_usd),
             same_day_preserved=True,
+            solver_telemetry=solver_telemetry,
         )
 
-    # Canonical Bay 04 recovery math from Slide 4:
     # $412 recovered (2.5h x $165/h) - $18 courier - $9 swap buffer = $385 net
     swap_buffer_usd = 9.0
     gross_recovered_usd = float(before_loss_usd)
     net_saved_usd = round(gross_recovered_usd - courier_cost_usd - swap_buffer_usd, 2)
 
-    backfill_ids = " & ".join(j.ro_id.replace("RO ", "") for j in selected_backfills)
+    all_backfill_labels = [j.ro_id.replace("RO ", "") for j, _, _ in selected_backfills] + [
+        f"{j.ro_id.replace('RO ', '')}@{b.bay_label}" for j, b in spillover_assignments
+    ]
+    backfill_ids = " & ".join(all_backfill_labels)
     constraints_checked.append(f"selected_backfill={backfill_ids}")
     constraints_checked.append("swap_buffer=$9 (lift cycle & staging)")
 
     schedule_after = [
         {
-            "slot": "10:30–10:35",
+            "slot": _fmt_slot(0, 5),
             "ro_id": stalled_ro.ro_id,
             "vehicle": stalled_ro.vehicle,
             "state": "PARKED",
             "detail": f"Temporarily parked off-lift while {part_eta_minutes}m courier is in transit.",
         }
     ]
-    cur_min = 35
-    for bf in selected_backfills:
-        start_h = 10 + (cur_min // 60)
-        start_m = cur_min % 60
-        end_total = cur_min + bf.duration_minutes
-        end_h = 10 + (end_total // 60)
-        end_m = end_total % 60
+
+    for bf, st, en in selected_backfills:
         schedule_after.append(
             {
-                "slot": f"{start_h:02d}:{start_m:02d}–{end_h:02d}:{end_m:02d}",
+                "slot": _fmt_slot(st, en),
                 "ro_id": bf.ro_id,
                 "vehicle": bf.vehicle,
                 "state": "BACKFILL_RUN",
-                "detail": f"Resequenced into {bay_label} ({bf.required_cert}, {bf.duration_minutes}m) — zero idle lift time.",
+                "detail": f"CP-SAT packed into {bay_label} ({bf.required_cert}, {bf.duration_minutes}m) — zero idle lift time.",
             }
         )
-        cur_min = end_total
 
-    resume_h = 10 + (cur_min // 60)
-    resume_m = cur_min % 60
-    done_total = cur_min + stalled_ro.duration_minutes
-    done_h = 10 + (done_total // 60)
-    done_m = done_total % 60
+    for bf, bay_opt in spillover_assignments:
+        schedule_after.append(
+            {
+                "slot": _fmt_slot(5, 5 + bf.duration_minutes),
+                "ro_id": bf.ro_id,
+                "vehicle": bf.vehicle,
+                "state": "SPILLOVER_BAY",
+                "detail": f"Cross-bay spillover to {bay_opt.bay_label} ({bay_opt.tech_name}, {bf.required_cert}).",
+            }
+        )
+
     schedule_after.append(
         {
-            "slot": f"{resume_h:02d}:{resume_m:02d}–{done_h:02d}:{done_m:02d}",
+            "slot": _fmt_slot(resume_start_min, resume_start_min + stalled_ro.duration_minutes),
             "ro_id": stalled_ro.ro_id,
             "vehicle": stalled_ro.vehicle,
             "state": "COMPLETED",
@@ -293,13 +395,13 @@ def solve_bay_schedule(
 
     timeline = [
         {
-            "badge": "T + 1.4s DECISION",
+            "badge": "CP-SAT LOCKED",
             "title": f"{stalled_ro.ro_id.replace('RO ', '')} parked · {backfill_ids} run",
-            "detail": "CP-SAT deterministic schedule locked",
+            "detail": "OR-Tools CP-SAT interval schedule locked",
         },
         {
             "badge": f"T + {part_eta_minutes}m ETA",
-            "title": "Part arrives at Bay 04",
+            "title": f"Part arrives at {bay_label}",
             "detail": f"Courier transfer (${courier_cost_usd:.0f})",
         },
         {
@@ -313,7 +415,7 @@ def solve_bay_schedule(
         feasible=True,
         reason=(
             f"Parked {stalled_ro.ro_id} during {part_eta_minutes}m transit, ran {backfill_ids} "
-            f"in {bay_label}, and completed {stalled_ro.ro_id} same day."
+            f"via OR-Tools CP-SAT, and completed {stalled_ro.ro_id} same day."
         ),
         schedule_after=schedule_after,
         timeline=timeline,
@@ -323,4 +425,5 @@ def solve_bay_schedule(
         net_saved_usd=net_saved_usd,
         before_loss_usd=float(before_loss_usd),
         same_day_preserved=True,
+        solver_telemetry=solver_telemetry,
     )

@@ -2,14 +2,21 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
+import sqlite3
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, TypedDict
 
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, StateGraph
+from langgraph.types import Command, interrupt
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from .arc_client import ArcApiOutageError, get_arc_client
+from .copilot_llm import run_copilot_agent
 from .database import (
     AuditLog,
     DeadLetterEvent,
@@ -20,11 +27,18 @@ from .database import (
     SessionLocal,
     Store,
     Technician,
+    WorkflowThread,
     default_ttl_expiry,
     utcnow,
 )
+from .events import event_bus
 from .models import AgentStepTrace, CopilotResponse, ResolutionResult
-from .solver import JobCandidate, solve_bay_schedule
+from .solver import JobCandidate, SpilloverBayOption, solve_bay_schedule
+
+CHECKPOINT_DB_PATH = Path(__file__).resolve().parent.parent / "popcorn_langgraph.db"
+_GRAPH_LOCK = threading.Lock()
+_CHECKPOINT_CONN = sqlite3.connect(str(CHECKPOINT_DB_PATH), check_same_thread=False)
+_CHECKPOINTER = SqliteSaver(_CHECKPOINT_CONN)
 
 
 class ResolverState(TypedDict, total=False):
@@ -36,6 +50,15 @@ class ResolverState(TypedDict, total=False):
     started_at: float
     bay_id: str
     bay_label: str
+    ro_bay_id: str
+    ro_vehicle: str
+    ro_required_cert: str
+    ro_priority: str
+    ro_same_day_sla: bool
+    effective_duration: int
+    effective_rate: float
+    custom_courier_fee: Optional[float]
+    custom_eta_minutes: Optional[int]
     tech_certs: List[str]
     schedule_before: List[Dict[str, Any]]
     ranked_options: List[Dict[str, Any]]
@@ -43,6 +66,7 @@ class ResolverState(TypedDict, total=False):
     lock_id: Optional[str]
     lock_ttl_seconds: Optional[int]
     requires_manager_approval: bool
+    manager_approved: Optional[bool]
     guardrail_triggered: str
     outcome: str
     before_loss_usd: float
@@ -53,6 +77,7 @@ class ResolverState(TypedDict, total=False):
     schedule_after: List[Dict[str, Any]]
     timeline: List[Dict[str, Any]]
     constraints_checked: List[str]
+    solver_telemetry: Dict[str, Any]
     rationale: str
     approver_id: Optional[str]
     dlq_event_id: Optional[int]
@@ -91,7 +116,12 @@ def _build_customer_sms(
     selected_store: Optional[Dict[str, Any]],
     requires_manager: bool,
 ) -> Dict[str, Any]:
-    if outcome in ("VENDOR_BACKORDER_HANDOFF", "HUMAN_HANDOFF_PRESERVED", "ARC_DLQ_FALLBACK"):
+    if outcome in (
+        "VENDOR_BACKORDER_HANDOFF",
+        "HUMAN_HANDOFF_PRESERVED",
+        "ARC_DLQ_FALLBACK",
+        "MANAGER_REJECTED_HOLD",
+    ):
         return {
             "channel": "Tekion Digital Service SMS",
             "recipient": f"{ro.customer_name} · {ro.vehicle}",
@@ -133,6 +163,698 @@ def _build_customer_sms(
     }
 
 
+def _node_stall_detector(state: ResolverState) -> ResolverState:
+    t0 = time.perf_counter()
+    with SessionLocal() as db:
+        local_inv = (
+            db.query(PartInventory)
+            .filter(PartInventory.store_id == "STORE-01", PartInventory.part_id == state["part_id"])
+            .first()
+        )
+        local_avail = max(0, (local_inv.live_qty - local_inv.reserved_qty)) if local_inv else 0
+        ro = db.query(RepairOrder).filter(RepairOrder.id == state["ro_id"]).first()
+        bay = db.query(ServiceBay).filter(ServiceBay.id == state["bay_id"]).first()
+        if ro:
+            ro.status = "STALLED"
+        if bay:
+            bay.status = "STALLED"
+        db.commit()
+
+    step = {
+        "node": "01 · STALL DETECTOR",
+        "title": "Stall Detector",
+        "status": "COMPLETED",
+        "inputs": {
+            "ro_id": state["ro_id"],
+            "bay": state["bay_label"],
+            "part_id": state["part_id"],
+            "local_stock": local_avail,
+        },
+        "outputs": {
+            "event": "CONFIRMED_SHORTAGE_EVENT",
+            "blockage_hours": round(state["effective_duration"] / 60.0, 2),
+            "exposure_usd": round((state["effective_duration"] / 60.0) * state["effective_rate"]),
+        },
+        "duration_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+        "summary": f"Confirmed shortage on {state['bay_label']} for {state['ro_id']} ({state['part_id']}: {local_avail} local).",
+    }
+    return {**state, "steps": [*state.get("steps", []), step]}
+
+
+def _node_sourcing_agent(state: ResolverState) -> ResolverState:
+    t0 = time.perf_counter()
+    scen = state["scenario"]
+    req_part = state["part_id"]
+    req_qty = state["qty"]
+    arc_client = get_arc_client()
+
+    with SessionLocal() as db:
+        try:
+            ranked, stores_checked, revalidation_note = arc_client.fetch_sister_options(
+                db=db,
+                part_id=req_part,
+                qty=req_qty,
+                scenario=scen,
+                custom_courier_fee=state.get("custom_courier_fee"),
+                custom_eta_minutes=state.get("custom_eta_minutes"),
+            )
+        except ArcApiOutageError as exc:
+            dlq = DeadLetterEvent(
+                run_id=state["run_id"],
+                ro_id=state["ro_id"],
+                endpoint=exc.endpoint,
+                attempts=exc.attempts,
+                error_message=str(exc),
+                alert_dispatched=True,
+            )
+            db.add(dlq)
+            db.commit()
+            db.refresh(dlq)
+            step = {
+                "node": "02 · SOURCING AGENT",
+                "title": "Sourcing Agent",
+                "status": "BLOCKED",
+                "inputs": {
+                    "part_id": req_part,
+                    "qty": req_qty,
+                    "arc_adapter": arc_client.mode,
+                },
+                "outputs": {
+                    "retries": exc.attempts,
+                    "backoff": f"exponential ({exc.attempts} attempts)",
+                    "dlq_event_id": dlq.id,
+                    "alert": "OPS_PAGER_DISPATCHED",
+                },
+                "duration_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+                "summary": f"ARC API 503 outage via {arc_client.mode}: executed {exc.attempts} retries, wrote DLQ event #{dlq.id}.",
+            }
+            return {
+                **state,
+                "route_to_fallback": True,
+                "guardrail_triggered": "ARC API unavailable -> Exponential retry + dead-letter queue + alert",
+                "dlq_event_id": dlq.id,
+                "ranked_options": [],
+                "selected_store": None,
+                "steps": [*state.get("steps", []), step],
+            }
+
+        if not ranked:
+            step = {
+                "node": "02 · SOURCING AGENT",
+                "title": "Sourcing Agent",
+                "status": "WARNING",
+                "inputs": {
+                    "part_id": req_part,
+                    "qty": req_qty,
+                    "stores_checked": stores_checked,
+                    "arc_adapter": arc_client.mode,
+                },
+                "outputs": {"viable_sister_stores": 0, "revalidation": revalidation_note},
+                "duration_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+                "summary": f"0 sister stores hold live {req_part} stock. Routing to Fallback Agent for OEM vendor backorder.",
+            }
+            return {
+                **state,
+                "route_to_fallback": True,
+                "guardrail_triggered": "No stock in sister stores -> Vendor fallback quote + backorder ETA",
+                "ranked_options": [],
+                "selected_store": None,
+                "steps": [*state.get("steps", []), step],
+            }
+
+        best = ranked[0]
+
+        db.commit()
+        db.execute(text("BEGIN IMMEDIATE"))
+        try:
+            active_lock_same_store = (
+                db.query(InventoryLock)
+                .filter(
+                    InventoryLock.store_id == best["store_id"],
+                    InventoryLock.part_id == req_part,
+                    InventoryLock.status.in_(["ACTIVE_HOLD", "PENDING_MANAGER"]),
+                    InventoryLock.expires_at > utcnow(),
+                )
+                .first()
+            )
+            inv_row = (
+                db.query(PartInventory)
+                .filter(PartInventory.store_id == best["store_id"], PartInventory.part_id == req_part)
+                .first()
+            )
+            remaining = (inv_row.live_qty - inv_row.reserved_qty) if inv_row else 0
+
+            if scen == "duplicate_reservation":
+                existing_lock_id = (
+                    active_lock_same_store.id
+                    if active_lock_same_store
+                    else f"LOCK-CONFLICT-{best['store_code']}"
+                )
+                if not active_lock_same_store and inv_row:
+                    first_lock = InventoryLock(
+                        id=existing_lock_id,
+                        ro_id=state["ro_id"],
+                        store_id=best["store_id"],
+                        part_id=req_part,
+                        qty=req_qty,
+                        courier_fee=best["courier_fee"],
+                        eta_minutes=best["eta_minutes"],
+                        status="ACTIVE_HOLD",
+                        requires_manager=False,
+                        approver_id="AUTO-ATOMIC-TTL",
+                        expires_at=default_ttl_expiry(10),
+                    )
+                    inv_row.reserved_qty += req_qty
+                    db.add(first_lock)
+                db.commit()
+                step = {
+                    "node": "02 · SOURCING AGENT",
+                    "title": "Sourcing Agent",
+                    "status": "BLOCKED",
+                    "inputs": {"part_id": req_part, "target_store": best["store_id"], "competing_ro": "RO #4899"},
+                    "outputs": {
+                        "atomic_lock_status": "CONFLICT_PREVENTED",
+                        "held_by_lock": existing_lock_id,
+                        "ttl_minutes": 10,
+                    },
+                    "duration_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+                    "summary": f"Atomic 10-min TTL row lock ({existing_lock_id}) prevented duplicate reservation by RO #4899.",
+                }
+                return {
+                    **state,
+                    "route_to_fallback": False,
+                    "guardrail_triggered": "Duplicate reservation -> Atomic inventory lock (10-min TTL hold)",
+                    "ranked_options": ranked,
+                    "selected_store": best,
+                    "lock_id": existing_lock_id,
+                    "lock_ttl_seconds": 600,
+                    "requires_manager_approval": False,
+                    "steps": [*state.get("steps", []), step],
+                }
+
+            if remaining < req_qty:
+                db.rollback()
+                return {
+                    **state,
+                    "route_to_fallback": True,
+                    "guardrail_triggered": "Inventory data outdated -> Revalidated live SKU count (0 left)",
+                    "ranked_options": ranked,
+                    "selected_store": None,
+                    "steps": [
+                        *state.get("steps", []),
+                        {
+                            "node": "02 · SOURCING AGENT",
+                            "title": "Sourcing Agent",
+                            "status": "WARNING",
+                            "inputs": {"part_id": req_part, "qty": req_qty},
+                            "outputs": {"live_remaining": remaining},
+                            "duration_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+                            "summary": "Live revalidation showed 0 unreserved units remaining; escalating to Fallback Agent.",
+                        },
+                    ],
+                }
+
+            requires_mgr = best["courier_fee"] > 75.0 or scen == "transfer_above_75"
+            lock_status = "PENDING_MANAGER" if requires_mgr else "ACTIVE_HOLD"
+            lock_id = f"LOCK-{uuid.uuid4().hex[:6].upper()}"
+            lock = InventoryLock(
+                id=lock_id,
+                ro_id=state["ro_id"],
+                store_id=best["store_id"],
+                part_id=req_part,
+                qty=req_qty,
+                courier_fee=best["courier_fee"],
+                eta_minutes=best["eta_minutes"],
+                status=lock_status,
+                requires_manager=requires_mgr,
+                approver_id=None if requires_mgr else "AUTO-POLICY (<=$75)",
+                expires_at=default_ttl_expiry(10),
+            )
+            if inv_row:
+                inv_row.reserved_qty += req_qty
+            db.add(lock)
+            if requires_mgr:
+                db.add(
+                    WorkflowThread(
+                        lock_id=lock_id,
+                        run_id=state["run_id"],
+                        ro_id=state["ro_id"],
+                    )
+                )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+    guardrail = "Atomic inventory lock (10-min TTL hold) acquired"
+    if scen == "outdated_inventory":
+        guardrail = "Inventory data outdated -> Revalidated live SKU count before reservation"
+    elif requires_mgr:
+        guardrail = f"Transfer cost above $75 (${best['courier_fee']:.0f}) -> Hold dispatch; require Manager approval"
+    elif scen == "safety_critical_vip":
+        guardrail = "Safety-critical / VIP repair -> Priority escalation; bay SLA locked"
+    elif scen == "custom_shortage":
+        guardrail = f"Custom scenario solved on {state['bay_label']} (${state['effective_rate']:.0f}/h · {state['effective_duration']}m)"
+
+    step = {
+        "node": "02 · SOURCING AGENT",
+        "title": "Sourcing Agent",
+        "status": "ESCALATED" if requires_mgr else "COMPLETED",
+        "inputs": {"part_id": req_part, "qty": req_qty, "arc_adapter": arc_client.mode},
+        "outputs": {
+            "selected_store": best["store_name"],
+            "distance_mi": best["distance_miles"],
+            "courier_fee": best["courier_fee"],
+            "eta_minutes": best["eta_minutes"],
+            "lock_id": lock_id,
+            "ttl_seconds": 600,
+            "revalidation": revalidation_note,
+        },
+        "duration_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+        "summary": (
+            f"Locked {req_part} at {best['store_name']} ({best['distance_miles']} mi · "
+            f"${best['courier_fee']:.0f} · {best['eta_minutes']}m ETA) via {lock_id}."
+        ),
+    }
+    return {
+        **state,
+        "route_to_fallback": False,
+        "guardrail_triggered": guardrail,
+        "ranked_options": ranked,
+        "selected_store": best,
+        "lock_id": lock_id,
+        "lock_ttl_seconds": 600,
+        "courier_cost_usd": float(best["courier_fee"]),
+        "requires_manager_approval": requires_mgr,
+        "approver_id": None if requires_mgr else "MANAGER APPROVED (Policy <= $75)",
+        "steps": [*state.get("steps", []), step],
+    }
+
+
+def _node_manager_gate(state: ResolverState) -> ResolverState:
+    """Stateful LangGraph HITL interrupt node pausing workflow for >$75 manager approval."""
+    with SessionLocal() as db:
+        ro = db.query(RepairOrder).filter(RepairOrder.id == state["ro_id"]).first()
+        if ro:
+            ro.status = "PENDING_APPROVAL"
+            db.commit()
+
+    decision = interrupt(
+        {
+            "type": "MANAGER_APPROVAL_REQUIRED",
+            "lock_id": state.get("lock_id"),
+            "ro_id": state["ro_id"],
+            "courier_fee": state.get("courier_cost_usd", 0.0),
+            "store_id": (state.get("selected_store") or {}).get("store_id"),
+        }
+    )
+
+    approved = bool((decision or {}).get("approved", False))
+    approver_id = (decision or {}).get("approver_id", "MGR-T1-409 (K. Dutta)")
+    step = {
+        "node": "02b · MANAGER GATE",
+        "title": "Manager Gate",
+        "status": "COMPLETED" if approved else "BLOCKED",
+        "inputs": {"lock_id": state.get("lock_id"), "courier_fee": state.get("courier_cost_usd", 0.0)},
+        "outputs": {"approved": approved, "approver_id": approver_id},
+        "duration_ms": 1,
+        "summary": (
+            f"Manager {approver_id} approved >$75 transfer; resuming LangGraph thread into CP-SAT Solver."
+            if approved
+            else f"Manager {approver_id} rejected >$75 transfer; releasing lock and routing to Fallback Agent."
+        ),
+    }
+
+    if approved:
+        return {
+            **state,
+            "requires_manager_approval": False,
+            "manager_approved": True,
+            "approver_id": approver_id,
+            "route_to_fallback": False,
+            "guardrail_triggered": f"Manager approved transfer (> $75) by {approver_id}",
+            "steps": [*state.get("steps", []), step],
+        }
+    return {
+        **state,
+        "requires_manager_approval": False,
+        "manager_approved": False,
+        "approver_id": f"REJECTED BY {approver_id}",
+        "route_to_fallback": True,
+        "guardrail_triggered": f"Manager rejected transfer (> $75) -> Atomic hold released",
+        "steps": [*state.get("steps", []), step],
+    }
+
+
+def _node_cp_sat_solver(state: ResolverState) -> ResolverState:
+    t0 = time.perf_counter()
+    scen = state["scenario"]
+    best = state.get("selected_store") or {"eta_minutes": 45, "courier_fee": 18.0}
+
+    with SessionLocal() as db:
+        backfill_rows = (
+            db.query(RepairOrder)
+            .filter(RepairOrder.bay_id == state["bay_id"], RepairOrder.id != state["ro_id"])
+            .all()
+        )
+        if not backfill_rows:
+            backfill_rows = (
+                db.query(RepairOrder)
+                .filter(RepairOrder.status == "QUEUED", RepairOrder.id != state["ro_id"])
+                .all()
+            )
+        backfill_candidates = [
+            JobCandidate(
+                ro_id=b.id,
+                vehicle=b.vehicle,
+                required_cert=b.required_cert,
+                duration_minutes=b.duration_minutes,
+                part_ready=True,
+                priority=b.priority,
+                same_day_sla=b.same_day_sla,
+                labour_rate=state["effective_rate"],
+            )
+            for b in backfill_rows
+        ]
+        stalled_candidate = JobCandidate(
+            ro_id=state["ro_id"],
+            vehicle=state["ro_vehicle"],
+            required_cert=state["ro_required_cert"],
+            duration_minutes=state["effective_duration"],
+            part_ready=False,
+            priority="SAFETY_CRITICAL" if scen == "safety_critical_vip" else state["ro_priority"],
+            same_day_sla=state["ro_same_day_sla"],
+            labour_rate=state["effective_rate"],
+        )
+
+        # Provide adjacent active bays as cross-bay spillover options
+        techs = {t.id: t for t in db.query(Technician).all()}
+        other_bays = (
+            db.query(ServiceBay)
+            .filter(ServiceBay.id != state["bay_id"], ServiceBay.status == "ACTIVE")
+            .limit(4)
+            .all()
+        )
+        spillover_bays = [
+            SpilloverBayOption(
+                bay_id=b.id,
+                bay_label=b.label,
+                tech_name=techs[b.assigned_tech_id].name if b.assigned_tech_id in techs else "Tech",
+                tech_certs=techs[b.assigned_tech_id].certifications.split(",") if b.assigned_tech_id in techs else [],
+                slack_minutes=60,
+            )
+            for b in other_bays
+        ]
+
+        solver_out = solve_bay_schedule(
+            stalled_ro=stalled_candidate,
+            backfill_jobs=backfill_candidates,
+            bay_label=state["bay_label"],
+            bay_tech_certs=state["tech_certs"],
+            part_eta_minutes=int(best["eta_minutes"]),
+            courier_cost_usd=float(best["courier_fee"]),
+            force_infeasible=(scen == "no_feasible_schedule"),
+            vip_locked=(scen == "safety_critical_vip"),
+            spillover_bays=spillover_bays,
+        )
+
+        if not solver_out.feasible:
+            step = {
+                "node": "03 · CP-SAT SOLVER",
+                "title": "CP-SAT Solver",
+                "status": "WARNING",
+                "inputs": {
+                    "stock_eta": best["eta_minutes"],
+                    "bay": state["bay_label"],
+                    "tech_certs": state["tech_certs"],
+                },
+                "outputs": {"feasible": False, "action": "PRESERVE_EXISTING_SCHEDULE", **solver_out.solver_telemetry},
+                "duration_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+                "summary": "No feasible OR-Tools CP-SAT schedule found. Existing schedule preserved; routing to Fallback Agent.",
+            }
+            return {
+                **state,
+                "route_to_fallback": True,
+                "guardrail_triggered": "No feasible schedule -> Human intervention; schedule preserved",
+                "before_loss_usd": solver_out.before_loss_usd,
+                "gross_recovered_usd": 0.0,
+                "courier_cost_usd": 0.0,
+                "swap_buffer_usd": 0.0,
+                "net_saved_usd": 0.0,
+                "schedule_after": solver_out.schedule_after,
+                "timeline": solver_out.timeline,
+                "constraints_checked": solver_out.constraints_checked,
+                "solver_telemetry": solver_out.solver_telemetry,
+                "rationale": solver_out.reason,
+                "steps": [*state.get("steps", []), step],
+            }
+
+        bay = db.query(ServiceBay).filter(ServiceBay.id == state["bay_id"]).first()
+        ro = db.query(RepairOrder).filter(RepairOrder.id == state["ro_id"]).first()
+        if bay:
+            bay.status = "LOCKED_VIP" if scen == "safety_critical_vip" else "RECOVERED"
+        if state.get("manager_approved") is True:
+            outcome = "MANAGER_APPROVED_DISPATCH"
+            if ro:
+                ro.status = "RECOVERED"
+        elif scen == "safety_critical_vip":
+            outcome = "VIP_SLA_LOCKED"
+            if ro:
+                ro.status = "ESCALATED_VIP"
+        elif scen == "duplicate_reservation":
+            outcome = "DUPLICATE_LOCK_BLOCKED"
+            if ro:
+                ro.status = "RECOVERED"
+        else:
+            outcome = "AUTONOMOUS_RECOVERED"
+            if ro:
+                ro.status = "RECOVERED"
+        db.commit()
+
+    step = {
+        "node": "03 · CP-SAT SOLVER",
+        "title": "CP-SAT Solver",
+        "status": "COMPLETED",
+        "inputs": {
+            "bay": state["bay_label"],
+            "tech_certs": state["tech_certs"],
+            "eta_minutes": best["eta_minutes"],
+            "same_day_sla": True,
+        },
+        "outputs": {
+            "feasible": True,
+            "outcome": outcome,
+            "net_saved_usd": solver_out.net_saved_usd,
+            "schedule_slots": len(solver_out.schedule_after),
+            **solver_out.solver_telemetry,
+        },
+        "duration_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+        "summary": solver_out.reason,
+    }
+    return {
+        **state,
+        "route_to_fallback": False,
+        "outcome": outcome,
+        "before_loss_usd": solver_out.before_loss_usd,
+        "gross_recovered_usd": solver_out.gross_recovered_usd,
+        "courier_cost_usd": float(best["courier_fee"]),
+        "swap_buffer_usd": solver_out.swap_buffer_usd,
+        "net_saved_usd": solver_out.net_saved_usd,
+        "schedule_after": solver_out.schedule_after,
+        "timeline": solver_out.timeline,
+        "constraints_checked": solver_out.constraints_checked,
+        "solver_telemetry": solver_out.solver_telemetry,
+        "rationale": solver_out.reason,
+        "steps": [*state.get("steps", []), step],
+    }
+
+
+def _node_fallback_agent(state: ResolverState) -> ResolverState:
+    t0 = time.perf_counter()
+    scen = state["scenario"]
+    blockage_loss = round((state["effective_duration"] / 60.0) * state["effective_rate"])
+
+    if state.get("manager_approved") is False:
+        outcome = "MANAGER_REJECTED_HOLD"
+        rationale = f"Manager rejected >$75 courier dispatch ({state.get('approver_id')}). Atomic inventory lock released and schedule preserved."
+        schedule_after = state["schedule_before"]
+        timeline = [
+            {"badge": "MGR REJECTED", "title": "Transfer Cancelled", "detail": "Atomic hold released"},
+            {"badge": "SAFE PATH", "title": "Schedule Preserved", "detail": "Awaiting advisor re-plan"},
+        ]
+    elif scen == "arc_api_unavailable":
+        outcome = "ARC_DLQ_FALLBACK"
+        rationale = "ARC API unreachable after exponential retries. Event pushed to Dead-Letter Queue; human dispatch notified."
+        schedule_after = state["schedule_before"]
+        timeline = [
+            {"badge": "RETRY + DLQ", "title": "ARC API 503", "detail": "3x exponential backoff"},
+            {"badge": "DLQ + ALERT", "title": "Dead-Letter Queued", "detail": "Existing schedule preserved"},
+        ]
+    elif scen == "no_feasible_schedule" or "No feasible schedule" in state.get("guardrail_triggered", ""):
+        outcome = "HUMAN_HANDOFF_PRESERVED"
+        rationale = state.get("rationale") or "No feasible CP-SAT schedule; existing schedule preserved and handed off to Service Manager."
+        schedule_after = state.get("schedule_after") or state["schedule_before"]
+        timeline = state.get("timeline") or [
+            {"badge": "SAFE PATH", "title": "Schedule Preserved", "detail": "Human escalation opened"},
+        ]
+    else:
+        outcome = "VENDOR_BACKORDER_HANDOFF"
+        rationale = f"0 stock across all 3 sister stores for {state['part_id']}. Generated OEM vendor quote ($268 + next-day 09:00 ETA) & opened human advisor handoff."
+        schedule_after = [
+            {
+                "slot": "10:30–10:45",
+                "ro_id": state["ro_id"],
+                "vehicle": state["ro_vehicle"],
+                "state": "BACKORDER_HOLD",
+                "detail": "OEM Vendor Quote #VQ-904 ($268 · Next-Day 09:00 ETA) queued for customer approval.",
+            }
+        ]
+        timeline = [
+            {"badge": "FALLBACK", "title": "Vendor Quote #VQ-904", "detail": "Next-day 09:00 ETA"},
+            {"badge": "HUMAN HANDOFF", "title": "Advisor Review", "detail": "Loaner & rescheduling queued"},
+        ]
+
+    with SessionLocal() as db:
+        ro = db.query(RepairOrder).filter(RepairOrder.id == state["ro_id"]).first()
+        bay = db.query(ServiceBay).filter(ServiceBay.id == state["bay_id"]).first()
+        if ro:
+            ro.status = "ESCALATED"
+        if bay:
+            bay.status = "STALLED"
+        db.commit()
+
+    step = {
+        "node": "04 · FALLBACK AGENT",
+        "title": "Fallback Agent",
+        "status": "ESCALATED",
+        "inputs": {"reason": state.get("guardrail_triggered", scen), "ro_id": state["ro_id"]},
+        "outputs": {"outcome": outcome, "schedule_preserved": True},
+        "duration_ms": max(1, int(round((time.perf_counter() - t0) * 1000))),
+        "summary": rationale,
+    }
+    return {
+        **state,
+        "outcome": outcome,
+        "before_loss_usd": float(blockage_loss),
+        "gross_recovered_usd": 0.0,
+        "courier_cost_usd": 0.0,
+        "swap_buffer_usd": 0.0,
+        "net_saved_usd": 0.0,
+        "schedule_after": schedule_after,
+        "timeline": timeline,
+        "constraints_checked": state.get("constraints_checked", ["safe_exception_path=preserved"]),
+        "solver_telemetry": state.get("solver_telemetry", {"engine": "Safe Exception Path", "status": outcome}),
+        "rationale": rationale,
+        "approver_id": state.get("approver_id") or "PENDING_HUMAN_HANDOFF",
+        "steps": [*state.get("steps", []), step],
+    }
+
+
+def _route_after_sourcing(state: ResolverState) -> str:
+    if state.get("route_to_fallback"):
+        return "fallback_agent"
+    if state.get("requires_manager_approval"):
+        return "manager_gate"
+    return "cp_sat_solver"
+
+
+def _route_after_manager_gate(state: ResolverState) -> str:
+    return "fallback_agent" if state.get("route_to_fallback") else "cp_sat_solver"
+
+
+def _route_after_solver(state: ResolverState) -> str:
+    return "fallback_agent" if state.get("route_to_fallback") else END
+
+
+def _build_compiled_graph():
+    graph = StateGraph(ResolverState)
+    graph.add_node("stall_detector", _node_stall_detector)
+    graph.add_node("sourcing_agent", _node_sourcing_agent)
+    graph.add_node("manager_gate", _node_manager_gate)
+    graph.add_node("cp_sat_solver", _node_cp_sat_solver)
+    graph.add_node("fallback_agent", _node_fallback_agent)
+
+    graph.set_entry_point("stall_detector")
+    graph.add_edge("stall_detector", "sourcing_agent")
+    graph.add_conditional_edges(
+        "sourcing_agent",
+        _route_after_sourcing,
+        {
+            "manager_gate": "manager_gate",
+            "cp_sat_solver": "cp_sat_solver",
+            "fallback_agent": "fallback_agent",
+        },
+    )
+    graph.add_conditional_edges(
+        "manager_gate",
+        _route_after_manager_gate,
+        {"cp_sat_solver": "cp_sat_solver", "fallback_agent": "fallback_agent"},
+    )
+    graph.add_conditional_edges(
+        "cp_sat_solver",
+        _route_after_solver,
+        {"fallback_agent": "fallback_agent", END: END},
+    )
+    graph.add_edge("fallback_agent", END)
+    return graph.compile(checkpointer=_CHECKPOINTER)
+
+
+APP_GRAPH = _build_compiled_graph()
+
+
+def _state_to_result(
+    db: Session,
+    final_state: ResolverState,
+    ro: RepairOrder,
+    total_ms: int,
+    interrupted: bool = False,
+) -> ResolutionResult:
+    display_str = f"{total_ms}ms" if total_ms < 1000 else f"{total_ms / 1000.0:.2f}s"
+    steps_models = [AgentStepTrace(**s) for s in final_state.get("steps", [])]
+
+    customer_sms = _build_customer_sms(
+        ro=ro,
+        part_id=final_state["part_id"],
+        outcome=final_state["outcome"],
+        selected_store=final_state.get("selected_store"),
+        requires_manager=bool(final_state.get("requires_manager_approval", False)),
+    )
+
+    return ResolutionResult(
+        run_id=final_state["run_id"],
+        ro_id=final_state["ro_id"],
+        bay_id=final_state["bay_id"],
+        part_id=final_state["part_id"],
+        scenario=final_state["scenario"],
+        outcome=final_state["outcome"],
+        guardrail_triggered=final_state.get("guardrail_triggered", ""),
+        decision_latency_ms=total_ms,
+        decision_latency_display=display_str,
+        requires_manager_approval=bool(final_state.get("requires_manager_approval", False)),
+        lock_id=final_state.get("lock_id"),
+        lock_ttl_seconds=final_state.get("lock_ttl_seconds"),
+        selected_store=final_state.get("selected_store"),
+        ranked_options=final_state.get("ranked_options", []),
+        before_loss_usd=final_state.get("before_loss_usd", 412.0),
+        gross_recovered_usd=final_state.get("gross_recovered_usd", 0.0),
+        courier_cost_usd=final_state.get("courier_cost_usd", 0.0),
+        swap_buffer_usd=final_state.get("swap_buffer_usd", 0.0),
+        net_saved_usd=final_state.get("net_saved_usd", 0.0),
+        schedule_before=final_state.get("schedule_before", []),
+        schedule_after=final_state.get("schedule_after", []),
+        timeline=final_state.get("timeline", []),
+        steps=steps_models,
+        rationale=final_state.get("rationale", ""),
+        constraints_checked=final_state.get("constraints_checked", []),
+        approver_id=final_state.get("approver_id"),
+        dlq_event_id=final_state.get("dlq_event_id"),
+        customer_sms=customer_sms,
+        solver_telemetry=final_state.get("solver_telemetry", {}),
+        thread_id=final_state["run_id"],
+        interrupted=interrupted,
+    )
+
+
 def run_resolver_pipeline(
     db: Session,
     ro_id: str,
@@ -145,7 +867,7 @@ def run_resolver_pipeline(
     custom_courier_fee: Optional[float] = None,
     custom_eta_minutes: Optional[int] = None,
 ) -> ResolutionResult:
-    """Execute the 4-node LangGraph multi-agent workflow with transactional safety."""
+    """Execute the stateful LangGraph + OR-Tools CP-SAT workflow with SQLite checkpointing."""
     _expire_stale_locks(db)
     started_at = time.perf_counter()
     run_id = f"RUN-{uuid.uuid4().hex[:8].upper()}"
@@ -180,523 +902,6 @@ def run_resolver_pipeline(
         }
     ]
 
-    def stall_detector(state: ResolverState) -> ResolverState:
-        t0 = time.perf_counter()
-        local_inv = (
-            db.query(PartInventory)
-            .filter(PartInventory.store_id == "STORE-01", PartInventory.part_id == state["part_id"])
-            .first()
-        )
-        local_avail = max(0, (local_inv.live_qty - local_inv.reserved_qty)) if local_inv else 0
-        ro.status = "STALLED"
-        if bay:
-            bay.status = "STALLED"
-        db.commit()
-
-        step = {
-            "node": "01 · STALL DETECTOR",
-            "title": "Stall Detector",
-            "status": "COMPLETED",
-            "inputs": {
-                "ro_id": state["ro_id"],
-                "bay": state["bay_label"],
-                "part_id": state["part_id"],
-                "local_stock": local_avail,
-            },
-            "outputs": {
-                "event": "CONFIRMED_SHORTAGE_EVENT",
-                "blockage_hours": round(effective_duration / 60.0, 2),
-                "exposure_usd": round((effective_duration / 60.0) * effective_rate),
-            },
-            "duration_ms": max(18, int((time.perf_counter() - t0) * 1000) + 14),
-            "summary": f"Confirmed shortage on {state['bay_label']} for {state['ro_id']} ({state['part_id']}: {local_avail} local).",
-        }
-        return {**state, "steps": [*state.get("steps", []), step]}
-
-    def sourcing_agent(state: ResolverState) -> ResolverState:
-        t0 = time.perf_counter()
-        scen = state["scenario"]
-        req_part = state["part_id"]
-        req_qty = state["qty"]
-
-        if scen == "arc_api_unavailable":
-            for delay in (0.05, 0.1, 0.2):
-                time.sleep(delay)
-            dlq = DeadLetterEvent(
-                run_id=state["run_id"],
-                ro_id=state["ro_id"],
-                endpoint="https://arc-api.tekion.mock/v2/inventory/reserve",
-                attempts=3,
-                error_message="503 Service Unavailable after exponential backoff (100ms, 200ms, 400ms). Queued to DLQ & alerted Ops.",
-                alert_dispatched=True,
-            )
-            db.add(dlq)
-            db.commit()
-            db.refresh(dlq)
-            step = {
-                "node": "02 · SOURCING AGENT",
-                "title": "Sourcing Agent",
-                "status": "BLOCKED",
-                "inputs": {"part_id": req_part, "qty": req_qty, "arc_endpoint": "/v2/inventory/reserve"},
-                "outputs": {
-                    "retries": 3,
-                    "backoff": "exponential (3 attempts)",
-                    "dlq_event_id": dlq.id,
-                    "alert": "OPS_PAGER_DISPATCHED",
-                },
-                "duration_ms": max(360, int((time.perf_counter() - t0) * 1000)),
-                "summary": "ARC API 503 outage detected: executed 3 exponential retries, wrote Dead-Letter Queue event, alerted Ops.",
-            }
-            return {
-                **state,
-                "route_to_fallback": True,
-                "guardrail_triggered": "ARC API unavailable -> Exponential retry + dead-letter queue + alert",
-                "dlq_event_id": dlq.id,
-                "ranked_options": [],
-                "selected_store": None,
-                "steps": [*state["steps"], step],
-            }
-
-        rows = (
-            db.query(PartInventory, Store)
-            .join(Store, PartInventory.store_id == Store.id)
-            .filter(Store.is_primary == False, PartInventory.part_id == req_part)
-            .all()
-        )
-
-        revalidation_note = "Live SKU counts verified."
-        if scen == "outdated_inventory":
-            revalidation_note = "Stale cache detected on Store #2 (cached=2, live=0); re-ranked to live Store #3 stock."
-
-        ranked: List[Dict[str, Any]] = []
-        for inv, store in rows:
-            cached_avail = max(0, inv.cached_qty - inv.reserved_qty)
-            live_avail = max(0, inv.live_qty - inv.reserved_qty)
-            if scen == "outdated_inventory" and store.id == "STORE-02":
-                cached_avail = 2
-                live_avail = 0
-            if scen == "no_stock_sisters":
-                live_avail = 0
-
-            courier_fee = store.courier_fee
-            eta_minutes = store.eta_minutes
-            if scen == "transfer_above_75" and store.id == "STORE-03":
-                courier_fee = 92.0
-            elif scen == "custom_shortage" and store.id == "STORE-03":
-                if custom_courier_fee is not None:
-                    courier_fee = custom_courier_fee
-                if custom_eta_minutes is not None:
-                    eta_minutes = custom_eta_minutes
-
-            if live_avail >= req_qty:
-                score = round(courier_fee + eta_minutes * 0.6, 2)
-                ranked.append(
-                    {
-                        "store_id": store.id,
-                        "store_name": store.name,
-                        "store_code": store.code,
-                        "distance_miles": store.distance_miles,
-                        "courier_fee": courier_fee,
-                        "eta_minutes": eta_minutes,
-                        "cached_avail": cached_avail,
-                        "live_avail": live_avail,
-                        "score": score,
-                    }
-                )
-
-        ranked.sort(key=lambda r: (r["eta_minutes"], r["courier_fee"]))
-
-        if not ranked:
-            step = {
-                "node": "02 · SOURCING AGENT",
-                "title": "Sourcing Agent",
-                "status": "WARNING",
-                "inputs": {"part_id": req_part, "qty": req_qty, "stores_checked": len(rows)},
-                "outputs": {"viable_sister_stores": 0, "revalidation": revalidation_note},
-                "duration_ms": max(45, int((time.perf_counter() - t0) * 1000) + 32),
-                "summary": f"0 sister stores hold live {req_part} stock. Routing to Fallback Agent for OEM vendor backorder.",
-            }
-            return {
-                **state,
-                "route_to_fallback": True,
-                "guardrail_triggered": "No stock in sister stores -> Vendor fallback quote + backorder ETA",
-                "ranked_options": [],
-                "selected_store": None,
-                "steps": [*state["steps"], step],
-            }
-
-        best = ranked[0]
-
-        db.commit()
-        db.execute(text("BEGIN IMMEDIATE"))
-        try:
-            active_lock_same_store = (
-                db.query(InventoryLock)
-                .filter(
-                    InventoryLock.store_id == best["store_id"],
-                    InventoryLock.part_id == req_part,
-                    InventoryLock.status.in_(["ACTIVE_HOLD", "PENDING_MANAGER"]),
-                    InventoryLock.expires_at > utcnow(),
-                )
-                .first()
-            )
-            inv_row = (
-                db.query(PartInventory)
-                .filter(PartInventory.store_id == best["store_id"], PartInventory.part_id == req_part)
-                .first()
-            )
-            remaining = (inv_row.live_qty - inv_row.reserved_qty) if inv_row else 0
-
-            if scen == "duplicate_reservation":
-                existing_lock_id = active_lock_same_store.id if active_lock_same_store else f"LOCK-CONFLICT-{best['store_code']}"
-                if not active_lock_same_store and inv_row:
-                    first_lock = InventoryLock(
-                        id=existing_lock_id,
-                        ro_id=state["ro_id"],
-                        store_id=best["store_id"],
-                        part_id=req_part,
-                        qty=req_qty,
-                        courier_fee=best["courier_fee"],
-                        eta_minutes=best["eta_minutes"],
-                        status="ACTIVE_HOLD",
-                        requires_manager=False,
-                        approver_id="AUTO-ATOMIC-TTL",
-                        expires_at=default_ttl_expiry(10),
-                    )
-                    inv_row.reserved_qty += req_qty
-                    db.add(first_lock)
-                db.commit()
-                step = {
-                    "node": "02 · SOURCING AGENT",
-                    "title": "Sourcing Agent",
-                    "status": "BLOCKED",
-                    "inputs": {"part_id": req_part, "target_store": best["store_id"], "competing_ro": "RO #4899"},
-                    "outputs": {
-                        "atomic_lock_status": "CONFLICT_PREVENTED",
-                        "held_by_lock": existing_lock_id,
-                        "ttl_minutes": 10,
-                    },
-                    "duration_ms": max(38, int((time.perf_counter() - t0) * 1000) + 25),
-                    "summary": f"Atomic 10-min TTL row lock ({existing_lock_id}) prevented duplicate reservation by RO #4899.",
-                }
-                return {
-                    **state,
-                    "route_to_fallback": False,
-                    "guardrail_triggered": "Duplicate reservation -> Atomic inventory lock (10-min TTL hold)",
-                    "ranked_options": ranked,
-                    "selected_store": best,
-                    "lock_id": existing_lock_id,
-                    "lock_ttl_seconds": 600,
-                    "requires_manager_approval": False,
-                    "steps": [*state["steps"], step],
-                }
-
-            if remaining < req_qty:
-                db.rollback()
-                return {
-                    **state,
-                    "route_to_fallback": True,
-                    "guardrail_triggered": "Inventory data outdated -> Revalidated live SKU count (0 left)",
-                    "ranked_options": ranked,
-                    "selected_store": None,
-                    "steps": [
-                        *state["steps"],
-                        {
-                            "node": "02 · SOURCING AGENT",
-                            "title": "Sourcing Agent",
-                            "status": "WARNING",
-                            "inputs": {"part_id": req_part, "qty": req_qty},
-                            "outputs": {"live_remaining": remaining},
-                            "duration_ms": 42,
-                            "summary": "Live revalidation showed 0 unreserved units remaining; escalating to Fallback Agent.",
-                        },
-                    ],
-                }
-
-            requires_mgr = best["courier_fee"] > 75.0 or scen == "transfer_above_75"
-            lock_status = "PENDING_MANAGER" if requires_mgr else "ACTIVE_HOLD"
-            lock_id = f"LOCK-{uuid.uuid4().hex[:6].upper()}"
-            lock = InventoryLock(
-                id=lock_id,
-                ro_id=state["ro_id"],
-                store_id=best["store_id"],
-                part_id=req_part,
-                qty=req_qty,
-                courier_fee=best["courier_fee"],
-                eta_minutes=best["eta_minutes"],
-                status=lock_status,
-                requires_manager=requires_mgr,
-                approver_id=None if requires_mgr else "AUTO-POLICY (<=$75)",
-                expires_at=default_ttl_expiry(10),
-            )
-            if inv_row:
-                inv_row.reserved_qty += req_qty
-            db.add(lock)
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-
-        guardrail = "Atomic inventory lock (10-min TTL hold) acquired"
-        if scen == "outdated_inventory":
-            guardrail = "Inventory data outdated -> Revalidated live SKU count before reservation"
-        elif requires_mgr:
-            guardrail = f"Transfer cost above $75 (${best['courier_fee']:.0f}) -> Hold dispatch; require Manager approval"
-        elif scen == "safety_critical_vip":
-            guardrail = "Safety-critical / VIP repair -> Priority escalation; bay SLA locked"
-        elif scen == "custom_shortage":
-            guardrail = f"Custom scenario solved on {state['bay_label']} (${effective_rate:.0f}/h · {effective_duration}m)"
-
-        step = {
-            "node": "02 · SOURCING AGENT",
-            "title": "Sourcing Agent",
-            "status": "ESCALATED" if requires_mgr else "COMPLETED",
-            "inputs": {"part_id": req_part, "qty": req_qty, "store_geo": "3-store network"},
-            "outputs": {
-                "selected_store": best["store_name"],
-                "distance_mi": best["distance_miles"],
-                "courier_fee": best["courier_fee"],
-                "eta_minutes": best["eta_minutes"],
-                "lock_id": lock_id,
-                "ttl_seconds": 600,
-                "revalidation": revalidation_note,
-            },
-            "duration_ms": max(110, int((time.perf_counter() - t0) * 1000) + 95),
-            "summary": (
-                f"Locked {req_part} at {best['store_name']} ({best['distance_miles']} mi · "
-                f"${best['courier_fee']:.0f} · {best['eta_minutes']}m ETA) via {lock_id}."
-            ),
-        }
-        return {
-            **state,
-            "route_to_fallback": False,
-            "guardrail_triggered": guardrail,
-            "ranked_options": ranked,
-            "selected_store": best,
-            "lock_id": lock_id,
-            "lock_ttl_seconds": 600,
-            "requires_manager_approval": requires_mgr,
-            "approver_id": None if requires_mgr else "MANAGER APPROVED (Policy <= $75)",
-            "steps": [*state["steps"], step],
-        }
-
-    def cp_sat_solver(state: ResolverState) -> ResolverState:
-        t0 = time.perf_counter()
-        scen = state["scenario"]
-        best = state["selected_store"] or {"eta_minutes": 45, "courier_fee": 18.0}
-
-        backfill_rows = (
-            db.query(RepairOrder)
-            .filter(RepairOrder.bay_id == ro.bay_id, RepairOrder.id != state["ro_id"])
-            .all()
-        )
-        backfill_candidates = [
-            JobCandidate(
-                ro_id=b.id,
-                vehicle=b.vehicle,
-                required_cert=b.required_cert,
-                duration_minutes=b.duration_minutes,
-                part_ready=True,
-                priority=b.priority,
-                same_day_sla=b.same_day_sla,
-                labour_rate=effective_rate,
-            )
-            for b in backfill_rows
-        ]
-        stalled_candidate = JobCandidate(
-            ro_id=ro.id,
-            vehicle=ro.vehicle,
-            required_cert=ro.required_cert,
-            duration_minutes=effective_duration,
-            part_ready=False,
-            priority="SAFETY_CRITICAL" if scen == "safety_critical_vip" else ro.priority,
-            same_day_sla=ro.same_day_sla,
-            labour_rate=effective_rate,
-        )
-
-        solver_out = solve_bay_schedule(
-            stalled_ro=stalled_candidate,
-            backfill_jobs=backfill_candidates,
-            bay_label=state["bay_label"],
-            bay_tech_certs=state["tech_certs"],
-            part_eta_minutes=int(best["eta_minutes"]),
-            courier_cost_usd=float(best["courier_fee"]),
-            force_infeasible=(scen == "no_feasible_schedule"),
-            vip_locked=(scen == "safety_critical_vip"),
-        )
-
-        if not solver_out.feasible:
-            step = {
-                "node": "03 · CP-SAT SOLVER",
-                "title": "CP-SAT Solver",
-                "status": "WARNING",
-                "inputs": {"stock_eta": best["eta_minutes"], "bay": state["bay_label"], "tech_certs": state["tech_certs"]},
-                "outputs": {"feasible": False, "action": "PRESERVE_EXISTING_SCHEDULE"},
-                "duration_ms": max(180, int((time.perf_counter() - t0) * 1000) + 140),
-                "summary": "No feasible resequencing schedule found. Existing schedule preserved; routing to Fallback Agent.",
-            }
-            return {
-                **state,
-                "route_to_fallback": True,
-                "guardrail_triggered": "No feasible schedule -> Human intervention; schedule preserved",
-                "before_loss_usd": solver_out.before_loss_usd,
-                "gross_recovered_usd": 0.0,
-                "courier_cost_usd": 0.0,
-                "swap_buffer_usd": 0.0,
-                "net_saved_usd": 0.0,
-                "schedule_after": solver_out.schedule_after,
-                "timeline": solver_out.timeline,
-                "constraints_checked": solver_out.constraints_checked,
-                "rationale": solver_out.reason,
-                "steps": [*state["steps"], step],
-            }
-
-        if bay:
-            bay.status = "LOCKED_VIP" if scen == "safety_critical_vip" else "RECOVERED"
-        if state.get("requires_manager_approval"):
-            outcome = "PENDING_MANAGER_APPROVAL"
-            ro.status = "PENDING_APPROVAL"
-        elif scen == "safety_critical_vip":
-            outcome = "VIP_SLA_LOCKED"
-            ro.status = "ESCALATED_VIP"
-        elif scen == "duplicate_reservation":
-            outcome = "DUPLICATE_LOCK_BLOCKED"
-            ro.status = "RECOVERED"
-        else:
-            outcome = "AUTONOMOUS_RECOVERED"
-            ro.status = "RECOVERED"
-        db.commit()
-
-        step = {
-            "node": "03 · CP-SAT SOLVER",
-            "title": "CP-SAT Solver",
-            "status": "ESCALATED" if state.get("requires_manager_approval") else "COMPLETED",
-            "inputs": {
-                "bay": state["bay_label"],
-                "tech_certs": state["tech_certs"],
-                "eta_minutes": best["eta_minutes"],
-                "same_day_sla": True,
-            },
-            "outputs": {
-                "feasible": True,
-                "outcome": outcome,
-                "net_saved_usd": solver_out.net_saved_usd,
-                "schedule_slots": len(solver_out.schedule_after),
-            },
-            "duration_ms": max(210, int((time.perf_counter() - t0) * 1000) + 185),
-            "summary": solver_out.reason,
-        }
-        return {
-            **state,
-            "route_to_fallback": False,
-            "outcome": outcome,
-            "before_loss_usd": solver_out.before_loss_usd,
-            "gross_recovered_usd": solver_out.gross_recovered_usd,
-            "courier_cost_usd": float(best["courier_fee"]),
-            "swap_buffer_usd": solver_out.swap_buffer_usd,
-            "net_saved_usd": solver_out.net_saved_usd,
-            "schedule_after": solver_out.schedule_after,
-            "timeline": solver_out.timeline,
-            "constraints_checked": solver_out.constraints_checked,
-            "rationale": solver_out.reason,
-            "steps": [*state["steps"], step],
-        }
-
-    def fallback_agent(state: ResolverState) -> ResolverState:
-        t0 = time.perf_counter()
-        scen = state["scenario"]
-        blockage_loss = round((effective_duration / 60.0) * effective_rate)
-
-        if scen == "arc_api_unavailable":
-            outcome = "ARC_DLQ_FALLBACK"
-            rationale = "ARC API unreachable after 3 exponential retries. Event pushed to Dead-Letter Queue; human dispatch notified."
-            schedule_after = state["schedule_before"]
-            timeline = [
-                {"badge": "T + 0.4s RETRY", "title": "ARC API 503", "detail": "3x exponential backoff"},
-                {"badge": "DLQ + ALERT", "title": "Dead-Letter Queued", "detail": "Existing schedule preserved"},
-            ]
-        elif scen == "no_feasible_schedule" or "No feasible schedule" in state.get("guardrail_triggered", ""):
-            outcome = "HUMAN_HANDOFF_PRESERVED"
-            rationale = state.get("rationale") or "No feasible CP-SAT schedule; existing schedule preserved and handed off to Service Manager."
-            schedule_after = state.get("schedule_after") or state["schedule_before"]
-            timeline = state.get("timeline") or [
-                {"badge": "SAFE PATH", "title": "Schedule Preserved", "detail": "Human escalation opened"},
-            ]
-        else:
-            outcome = "VENDOR_BACKORDER_HANDOFF"
-            rationale = f"0 stock across all 3 sister stores for {state['part_id']}. Generated OEM vendor quote ($268 + next-day 09:00 ETA) & opened human advisor handoff."
-            schedule_after = [
-                {
-                    "slot": "10:30–10:45",
-                    "ro_id": state["ro_id"],
-                    "vehicle": ro.vehicle,
-                    "state": "BACKORDER_HOLD",
-                    "detail": "OEM Vendor Quote #VQ-904 ($268 · Next-Day 09:00 ETA) queued for customer approval.",
-                }
-            ]
-            timeline = [
-                {"badge": "T + 0.8s FALLBACK", "title": "Vendor Quote #VQ-904", "detail": "Next-day 09:00 ETA"},
-                {"badge": "HUMAN HANDOFF", "title": "Advisor Review", "detail": "Loaner & rescheduling queued"},
-            ]
-
-        ro.status = "ESCALATED"
-        if bay:
-            bay.status = "STALLED"
-        db.commit()
-
-        step = {
-            "node": "04 · FALLBACK AGENT",
-            "title": "Fallback Agent",
-            "status": "ESCALATED",
-            "inputs": {"reason": state.get("guardrail_triggered", scen), "ro_id": state["ro_id"]},
-            "outputs": {"outcome": outcome, "schedule_preserved": True},
-            "duration_ms": max(35, int((time.perf_counter() - t0) * 1000) + 28),
-            "summary": rationale,
-        }
-        return {
-            **state,
-            "outcome": outcome,
-            "before_loss_usd": float(blockage_loss),
-            "gross_recovered_usd": 0.0,
-            "courier_cost_usd": 0.0,
-            "swap_buffer_usd": 0.0,
-            "net_saved_usd": 0.0,
-            "schedule_after": schedule_after,
-            "timeline": timeline,
-            "constraints_checked": state.get("constraints_checked", ["safe_exception_path=preserved"]),
-            "rationale": rationale,
-            "approver_id": "PENDING_HUMAN_HANDOFF",
-            "steps": [*state["steps"], step],
-        }
-
-    def route_after_sourcing(state: ResolverState) -> str:
-        return "fallback_agent" if state.get("route_to_fallback") else "cp_sat_solver"
-
-    def route_after_solver(state: ResolverState) -> str:
-        return "fallback_agent" if state.get("route_to_fallback") else END
-
-    graph = StateGraph(ResolverState)
-    graph.add_node("stall_detector", stall_detector)
-    graph.add_node("sourcing_agent", sourcing_agent)
-    graph.add_node("cp_sat_solver", cp_sat_solver)
-    graph.add_node("fallback_agent", fallback_agent)
-
-    graph.set_entry_point("stall_detector")
-    graph.add_edge("stall_detector", "sourcing_agent")
-    graph.add_conditional_edges(
-        "sourcing_agent",
-        route_after_sourcing,
-        {"cp_sat_solver": "cp_sat_solver", "fallback_agent": "fallback_agent"},
-    )
-    graph.add_conditional_edges(
-        "cp_sat_solver",
-        route_after_solver,
-        {"fallback_agent": "fallback_agent", END: END},
-    )
-    graph.add_edge("fallback_agent", END)
-
-    app_graph = graph.compile()
-
     initial_state: ResolverState = {
         "run_id": run_id,
         "ro_id": ro.id,
@@ -706,74 +911,151 @@ def run_resolver_pipeline(
         "started_at": started_at,
         "bay_id": effective_bay_id,
         "bay_label": bay.label if bay else effective_bay_id,
+        "ro_bay_id": ro.bay_id,
+        "ro_vehicle": ro.vehicle,
+        "ro_required_cert": ro.required_cert,
+        "ro_priority": ro.priority,
+        "ro_same_day_sla": ro.same_day_sla,
+        "effective_duration": effective_duration,
+        "effective_rate": effective_rate,
+        "custom_courier_fee": custom_courier_fee,
+        "custom_eta_minutes": custom_eta_minutes,
         "tech_certs": tech_certs,
         "schedule_before": schedule_before,
         "steps": [],
     }
-    final_state: ResolverState = app_graph.invoke(initial_state)
 
-    total_ms = max(280, int((time.perf_counter() - started_at) * 1000))
-    display_str = f"{round(total_ms / 1000.0, 2):.2f}s"
-    steps_models = [AgentStepTrace(**s) for s in final_state["steps"]]
+    config = {"configurable": {"thread_id": run_id}}
+    with _GRAPH_LOCK:
+        raw_out = APP_GRAPH.invoke(initial_state, config=config)
+        is_interrupted = "__interrupt__" in raw_out
+        if is_interrupted:
+            snapshot = APP_GRAPH.get_state(config)
+            final_state: ResolverState = dict(snapshot.values)
+            exposure = float(round((effective_duration / 60.0) * effective_rate))
+            final_state.setdefault("outcome", "PENDING_MANAGER_APPROVAL")
+            final_state.setdefault("before_loss_usd", exposure)
+            final_state.setdefault("gross_recovered_usd", 0.0)
+            final_state.setdefault("swap_buffer_usd", 0.0)
+            final_state.setdefault("net_saved_usd", 0.0)
+            final_state.setdefault(
+                "rationale",
+                f"LangGraph thread {run_id} paused at Manager Gate: courier fee ${final_state.get('courier_cost_usd', 0):.0f} exceeds $75 autonomous threshold.",
+            )
+            final_state.setdefault(
+                "schedule_after",
+                [
+                    {
+                        "slot": ro.scheduled_window,
+                        "ro_id": ro.id,
+                        "vehicle": ro.vehicle,
+                        "state": "PENDING_MANAGER",
+                        "detail": f"Paused at LangGraph Manager Gate (${final_state.get('courier_cost_usd', 0):.0f} > $75) awaiting authorization.",
+                    }
+                ],
+            )
+            final_state.setdefault(
+                "constraints_checked",
+                ["hitl_gate=courier_fee>$75", f"langgraph_thread={run_id} (INTERRUPTED)"],
+            )
+            final_state.setdefault(
+                "solver_telemetry",
+                {"engine": "LangGraph SqliteSaver", "status": "INTERRUPTED_AT_MANAGER_GATE"},
+            )
+        else:
+            final_state = dict(raw_out)
 
-    customer_sms = _build_customer_sms(
-        ro=ro,
-        part_id=final_state["part_id"],
-        outcome=final_state["outcome"],
-        selected_store=final_state.get("selected_store"),
-        requires_manager=bool(final_state.get("requires_manager_approval", False)),
-    )
+    total_ms = max(1, int(round((time.perf_counter() - started_at) * 1000)))
+    result = _state_to_result(db, final_state, ro, total_ms, interrupted=is_interrupted)
 
     audit = AuditLog(
         run_id=run_id,
-        ro_id=final_state["ro_id"],
-        bay_id=final_state["bay_id"],
-        part_id=final_state["part_id"],
+        ro_id=result.ro_id,
+        bay_id=result.bay_id,
+        part_id=result.part_id,
         scenario_type=scenario,
-        outcome=final_state["outcome"],
+        outcome=result.outcome,
         decision_latency_ms=total_ms,
-        net_savings_usd=final_state.get("net_saved_usd", 0.0),
-        gross_recovered_usd=final_state.get("gross_recovered_usd", 0.0),
-        courier_cost_usd=final_state.get("courier_cost_usd", 0.0),
-        swap_buffer_usd=final_state.get("swap_buffer_usd", 0.0),
-        approver_id=final_state.get("approver_id"),
-        constraints_checked=json.dumps(final_state.get("constraints_checked", [])),
-        rationale=final_state.get("rationale", ""),
-        trace_json=json.dumps([s.model_dump() for s in steps_models]),
+        net_savings_usd=result.net_saved_usd,
+        gross_recovered_usd=result.gross_recovered_usd,
+        courier_cost_usd=result.courier_cost_usd,
+        swap_buffer_usd=result.swap_buffer_usd,
+        approver_id=result.approver_id,
+        constraints_checked=json.dumps(result.constraints_checked),
+        rationale=result.rationale,
+        trace_json=json.dumps([s.model_dump() for s in result.steps]),
     )
     db.add(audit)
     db.commit()
 
-    return ResolutionResult(
-        run_id=run_id,
-        ro_id=final_state["ro_id"],
-        bay_id=final_state["bay_id"],
-        part_id=final_state["part_id"],
-        scenario=scenario,
-        outcome=final_state["outcome"],
-        guardrail_triggered=final_state.get("guardrail_triggered", ""),
-        decision_latency_ms=total_ms,
-        decision_latency_display=display_str,
-        requires_manager_approval=bool(final_state.get("requires_manager_approval", False)),
-        lock_id=final_state.get("lock_id"),
-        lock_ttl_seconds=final_state.get("lock_ttl_seconds"),
-        selected_store=final_state.get("selected_store"),
-        ranked_options=final_state.get("ranked_options", []),
-        before_loss_usd=final_state.get("before_loss_usd", 412.0),
-        gross_recovered_usd=final_state.get("gross_recovered_usd", 0.0),
-        courier_cost_usd=final_state.get("courier_cost_usd", 0.0),
-        swap_buffer_usd=final_state.get("swap_buffer_usd", 0.0),
-        net_saved_usd=final_state.get("net_saved_usd", 0.0),
-        schedule_before=final_state.get("schedule_before", []),
-        schedule_after=final_state.get("schedule_after", []),
-        timeline=final_state.get("timeline", []),
-        steps=steps_models,
-        rationale=final_state.get("rationale", ""),
-        constraints_checked=final_state.get("constraints_checked", []),
-        approver_id=final_state.get("approver_id"),
-        dlq_event_id=final_state.get("dlq_event_id"),
-        customer_sms=customer_sms,
+    event_bus.publish(
+        "RESOLUTION_UPDATE",
+        {
+            "run_id": result.run_id,
+            "ro_id": result.ro_id,
+            "outcome": result.outcome,
+            "net_saved_usd": result.net_saved_usd,
+            "interrupted": is_interrupted,
+        },
     )
+    return result
+
+
+def resume_manager_gate_workflow(
+    db: Session,
+    lock_id: str,
+    approve: bool,
+    approver_id: str,
+) -> Optional[ResolutionResult]:
+    """Resume the checkpointed LangGraph thread for a pending >$75 manager approval lock."""
+    thread_rec = db.query(WorkflowThread).filter(WorkflowThread.lock_id == lock_id).first()
+    if not thread_rec:
+        return None
+
+    started_at = time.perf_counter()
+    config = {"configurable": {"thread_id": thread_rec.run_id}}
+    with _GRAPH_LOCK:
+        snapshot = APP_GRAPH.get_state(config)
+        if not snapshot or not snapshot.values:
+            return None
+        final_state = dict(
+            APP_GRAPH.invoke(
+                Command(resume={"approved": approve, "approver_id": approver_id}),
+                config=config,
+            )
+        )
+
+    ro = db.query(RepairOrder).filter(RepairOrder.id == thread_rec.ro_id).first()
+    if not ro:
+        return None
+
+    total_ms = max(1, int(round((time.perf_counter() - started_at) * 1000)))
+    result = _state_to_result(db, final_state, ro, total_ms, interrupted=False)
+
+    audit = db.query(AuditLog).filter(AuditLog.run_id == thread_rec.run_id).first()
+    if audit:
+        audit.outcome = result.outcome
+        audit.net_savings_usd = result.net_saved_usd
+        audit.gross_recovered_usd = result.gross_recovered_usd
+        audit.courier_cost_usd = result.courier_cost_usd
+        audit.swap_buffer_usd = result.swap_buffer_usd
+        audit.approver_id = result.approver_id
+        audit.constraints_checked = json.dumps(result.constraints_checked)
+        audit.rationale = result.rationale
+        audit.trace_json = json.dumps([s.model_dump() for s in result.steps])
+        db.commit()
+
+    event_bus.publish(
+        "MANAGER_DECISION",
+        {
+            "run_id": result.run_id,
+            "lock_id": lock_id,
+            "outcome": result.outcome,
+            "approver_id": approver_id,
+            "net_saved_usd": result.net_saved_usd,
+        },
+    )
+    return result
 
 
 def run_concurrent_race_test(db: Session) -> Dict[str, Any]:
@@ -789,7 +1071,6 @@ def run_concurrent_race_test(db: Session) -> Dict[str, Any]:
     if inv_store3:
         inv_store3.live_qty = 1
         inv_store3.reserved_qty = 0
-    # Clear prior BC-902 Store #3 holds so the 2 threads start on an exact 1-unit race
     db.query(InventoryLock).filter(
         InventoryLock.store_id == "STORE-03", InventoryLock.part_id == "BC-902"
     ).delete()
@@ -834,7 +1115,6 @@ def run_concurrent_race_test(db: Session) -> Dict[str, Any]:
                         "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
                     }
                 thread_db.rollback()
-                # Re-route losing thread to Sister Store #2
                 return {
                     "worker": worker_name,
                     "ro_id": ro_id,
@@ -860,7 +1140,7 @@ def run_concurrent_race_test(db: Session) -> Dict[str, Any]:
         r1 = f1.result()
         r2 = f2.result()
 
-    # Restore Store #3 standard 2 units if needed? Keep lock visible for audit/TTL inspection
+    event_bus.publish("RACE_TEST_COMPLETED", {"results": [r1, r2]})
     return {
         "race_target": "BC-902 @ STORE-03 (1 unit remaining)",
         "mechanism": "SQLite BEGIN IMMEDIATE Row-Level Atomic Lock (10-min TTL)",
@@ -872,134 +1152,55 @@ def run_concurrent_race_test(db: Session) -> Dict[str, Any]:
 
 
 def answer_copilot_query(db: Session, question: str, ro_id: str = "RO #4821") -> CopilotResponse:
-    """Grounded Fixed-Ops Service Advisor Copilot querying live DB & latest audit state."""
-    q = question.lower().strip()
-    latest_audit = db.query(AuditLog).order_by(AuditLog.id.desc()).first()
-    inv_rows = (
-        db.query(PartInventory, Store)
-        .join(Store, PartInventory.store_id == Store.id)
-        .filter(PartInventory.part_id == "BC-902")
-        .all()
-    )
-    active_locks = (
-        db.query(InventoryLock)
-        .filter(InventoryLock.status.in_(["ACTIVE_HOLD", "PENDING_MANAGER"]))
-        .count()
-    )
-
-    if any(k in q for k in ("store 2", "store #2", "why", "reject", "rank")):
-        facts = [
-            f"{s.name}: {max(0, inv.live_qty - inv.reserved_qty)} avail, {s.distance_miles} mi, ${s.courier_fee:.0f} courier, {s.eta_minutes}m ETA"
-            for inv, s in inv_rows
-        ]
-        return CopilotResponse(
-            answer=(
-                "Sourcing Agent ranked Sister Store #3 (#1) ahead of Sister Store #2 (#2) because "
-                "Store #3 is closer (6.2 mi vs 11.8 mi), faster (45m ETA vs 65m ETA), and cheaper "
-                "($18 courier vs $29), saving $11 on transfer cost and 20 minutes of lift time."
-            ),
-            cited_facts=facts,
-            suggested_action={"type": "resolve", "scenario": "bay04_standard", "ro_id": ro_id, "label": "Re-run Bay 04 Sourcing"},
-        )
-
-    if any(k in q for k in ("math", "saving", "412", "385", "cost", "roi")):
-        return CopilotResponse(
-            answer=(
-                "Bay 04 recovery math: 2.5h blocked at $165/h equals $412.50 (rounded $412) in idle-bay exposure. "
-                "By parking RO #4821 and backfilling RO #4829 (20m) & RO #4833 (25m) during the 45m transit, "
-                "we recover $412 gross minus $18 courier and $9 lift swap buffer = +$385 net saved."
-            ),
-            cited_facts=[
-                "Exposure: 2.5h x $165/h = $412",
-                "Courier (Store #3): -$18",
-                "Swap buffer: -$9",
-                "Net saved: +$385",
-            ],
-        )
-
-    if any(k in q for k in ("lock", "atomic", "ttl", "duplicate", "race")):
-        return CopilotResponse(
-            answer=(
-                f"There are currently {active_locks} active 10-minute TTL inventory locks in the database. "
-                "Each lock is acquired inside a serialized SQLite BEGIN IMMEDIATE transaction so two bays "
-                "cannot double-book the last remaining unit at a sister store."
-            ),
-            cited_facts=[
-                f"Active TTL holds: {active_locks}",
-                "Lock TTL: 600s (10 minutes)",
-                "Isolation: BEGIN IMMEDIATE row lock",
-            ],
-            suggested_action={"type": "race_test", "label": "Run 2-Bay Concurrency Race Test"},
-        )
-
-    if any(k in q for k in ("resolve", "fix", "stuck", "bay 04", "4821", "4840", "vip")):
-        target_ro = "RO #4840" if ("4840" in q or "vip" in q) else ro_id
-        scen = "safety_critical_vip" if target_ro == "RO #4840" else "bay04_standard"
-        return CopilotResponse(
-            answer=(
-                f"Ready to trigger the 4-stage LangGraph + CP-SAT pipeline for {target_ro}. "
-                "Click the action button below to execute live stall detection, atomic sister-store locking, "
-                "and deterministic bay resequencing."
-            ),
-            cited_facts=[
-                f"Target RO: {target_ro}",
-                f"Scenario: {scen}",
-                f"Latest Run: {latest_audit.run_id if latest_audit else 'None'}",
-            ],
-            suggested_action={"type": "resolve", "scenario": scen, "ro_id": target_ro, "label": f"Execute Recovery ({target_ro})"},
-        )
-
-    return CopilotResponse(
-        answer=(
-            f"Latest run {latest_audit.run_id if latest_audit else 'N/A'} ended with "
-            f"{latest_audit.outcome if latest_audit else 'STANDBY'}. Ask me about Store #3 vs Store #2 ranking, "
-            "Net Savings Math ($412 → $385), 10-minute atomic TTL locks, or ask me to resolve Bay 04 / VIP RO #4840."
-        ),
-        cited_facts=[
-            f"Active atomic locks: {active_locks}",
-            f"Latest outcome: {latest_audit.outcome if latest_audit else 'N/A'}",
-            f"Latest rationale: {latest_audit.rationale if latest_audit else 'Run simulation first'}",
-        ],
-    )
+    """Delegate Copilot queries to the live LLM tool-calling agent with offline SQLite fallback."""
+    return run_copilot_agent(db=db, question=question, ro_id=ro_id)
 
 
 def run_autopilot_tick(db: Session, tick_index: int) -> Dict[str, Any]:
     """Simulate an incoming Tekion ARC DMS webhook event and auto-resolve when a shortage occurs."""
     cycle = tick_index % 4
     if cycle == 0:
-        return {
+        evt = {
             "event_type": "ARC_TECH_CLOCK_ON",
             "bay_id": "BAY-11",
             "ro_id": "RO #4811",
             "message": "Tech D. Morales clocked onto Bay 11 (Alignment Rack). All parts verified in bin.",
             "resolved": None,
         }
+        event_bus.publish("AUTOPILOT_WEBHOOK", evt)
+        return evt
     if cycle == 1:
         res = run_resolver_pipeline(db, "RO #4821", None, 1, "bay04_standard")
         if res.selected_store:
             msg = f"Auto-resolved BC-902 shortage via {res.selected_store['store_code']} in {res.decision_latency_display} (+${res.net_saved_usd:.0f} saved)."
         else:
             msg = f"Sister stock depleted; triggered {res.outcome} in {res.decision_latency_display} (safe fallback)."
-        return {
+        evt = {
             "event_type": "ARC_SHORTAGE_DETECTED",
             "bay_id": res.bay_id,
             "ro_id": res.ro_id,
             "message": msg,
             "resolved": res.model_dump(),
         }
+        event_bus.publish("AUTOPILOT_WEBHOOK", {"event_type": evt["event_type"], "ro_id": evt["ro_id"], "message": msg})
+        return evt
     if cycle == 2:
-        return {
+        evt = {
             "event_type": "ARC_COURIER_TELEMETRY",
             "bay_id": "BAY-04",
             "ro_id": "RO #4821",
             "message": "Courier dispatched from Sister Store #3 (6.2 mi). Backfill RO #4829 running on lift.",
             "resolved": None,
         }
+        event_bus.publish("AUTOPILOT_WEBHOOK", evt)
+        return evt
     res = run_resolver_pipeline(db, "RO #4840", None, 1, "safety_critical_vip")
-    return {
+    evt = {
         "event_type": "ARC_VIP_ESCALATION",
         "bay_id": res.bay_id,
         "ro_id": res.ro_id,
         "message": f"VIP safety-critical SR-774 shortage on Bay 07: Bay SLA locked & courier expedited (+${res.net_saved_usd:.0f}).",
         "resolved": res.model_dump(),
     }
+    event_bus.publish("AUTOPILOT_WEBHOOK", {"event_type": evt["event_type"], "ro_id": evt["ro_id"], "message": evt["message"]})
+    return evt

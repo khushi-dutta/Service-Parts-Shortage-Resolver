@@ -1,26 +1,31 @@
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 import csv
 import io
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, Generator
+import queue
+from typing import Any, Dict, Generator, Literal
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
 from .agents import (
+    _build_customer_sms,
     _expire_stale_locks,
     answer_copilot_query,
+    resume_manager_gate_workflow,
     run_autopilot_tick,
     run_concurrent_race_test,
     run_resolver_pipeline,
 )
+from .events import event_bus
 from .database import (
     AuditLog,
     DeadLetterEvent,
@@ -37,6 +42,7 @@ from .database import (
 from .models import (
     CopilotRequest,
     CopilotResponse,
+    CustomerSmsAckRequest,
     EconomicsParams,
     ManagerDecisionRequest,
     ResolutionResult,
@@ -80,7 +86,7 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-Role", "X-Approver-Id"],
 )
 
 
@@ -266,6 +272,7 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
             for d in dlq
         ],
         "cumulative_net_saved_usd": total_saved,
+        "total_audit_runs": len(all_audits),
         "fixed_ops_kpis": {
             "bay_utilization_pct": bay_utilization_pct,
             "tech_efficiency_pct": tech_efficiency_pct,
@@ -309,7 +316,7 @@ def stress_race_condition(db: Session = Depends(get_db)) -> Dict[str, Any]:
 
 
 @app.get("/api/audit-logs/export")
-def export_audit_logs(format: str = Query(default="csv"), db: Session = Depends(get_db)):
+def export_audit_logs(format: Literal["csv", "json"] = Query(default="csv"), db: Session = Depends(get_db)):
     audits = db.query(AuditLog).order_by(AuditLog.id.desc()).all()
     if format.lower() == "json":
         payload = [
@@ -375,13 +382,23 @@ def export_audit_logs(format: str = Query(default="csv"), db: Session = Depends(
     )
 
 
+def _require_manager_role(x_role: str = Header(default="MANAGER", alias="X-Role")) -> str:
+    role = x_role.strip().upper()
+    if role != "MANAGER":
+        raise HTTPException(
+            status_code=403,
+            detail="Service Manager role required to authorize or reject transfers above $75.",
+        )
+    return role
+
+
 def _decide_lock(
     db: Session,
     lock_id: str,
     decision: ManagerDecisionRequest,
     approve: bool,
 ) -> Dict[str, Any]:
-    """Idempotently transition an active or pending inventory lock."""
+    """Idempotently transition an active or pending inventory lock and resume LangGraph HITL."""
     lock = db.query(InventoryLock).filter(InventoryLock.id == lock_id).first()
     if not lock:
         raise HTTPException(status_code=404, detail=f"Lock {lock_id} not found")
@@ -402,10 +419,31 @@ def _decide_lock(
 
     lock.status = "APPROVED" if approve else "REJECTED"
     lock.approver_id = decision.approver_id
+    db.commit()
+
+    resumed = resume_manager_gate_workflow(
+        db=db,
+        lock_id=lock_id,
+        approve=approve,
+        approver_id=decision.approver_id,
+    )
+    if resumed is not None:
+        return {
+            "status": lock.status,
+            "lock_id": lock_id,
+            "outcome": resumed.outcome,
+            "approver_id": resumed.approver_id or decision.approver_id,
+            "customer_sms": resumed.customer_sms,
+            "resolution": resumed.model_dump(),
+        }
 
     ro = db.query(RepairOrder).filter(RepairOrder.id == lock.ro_id).first()
     if ro:
         ro.status = "RECOVERED" if approve else "ESCALATED"
+
+    bay = db.query(ServiceBay).filter(ServiceBay.id == ro.bay_id).first() if ro else None
+    if bay:
+        bay.status = "RECOVERED" if approve else "STALLED"
 
     latest_audit = (
         db.query(AuditLog)
@@ -424,11 +462,53 @@ def _decide_lock(
             latest_audit.net_savings_usd = 0.0
 
     db.commit()
+
+    store = db.query(Store).filter(Store.id == lock.store_id).first()
+    outcome_str = "MANAGER_APPROVED_DISPATCH" if approve else "MANAGER_REJECTED_HOLD"
+    customer_sms = (
+        _build_customer_sms(
+            ro=ro,
+            part_id=lock.part_id,
+            outcome=outcome_str if approve else "HUMAN_HANDOFF_PRESERVED",
+            selected_store={
+                "store_name": store.name if store else lock.store_id,
+                "eta_minutes": lock.eta_minutes,
+            },
+            requires_manager=False,
+        )
+        if ro
+        else {}
+    )
     return {
         "status": lock.status,
         "lock_id": lock_id,
-        "approver_id": decision.approver_id,
+        "outcome": outcome_str,
+        "approver_id": decision.approver_id if approve else f"REJECTED BY {decision.approver_id}",
+        "customer_sms": customer_sms,
     }
+
+
+@app.post("/api/customer-sms/acknowledge")
+def acknowledge_customer_sms(
+    req: CustomerSmsAckRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    ro = db.query(RepairOrder).filter(RepairOrder.id == req.ro_id).first()
+    if not ro:
+        raise HTTPException(status_code=404, detail=f"Repair order {req.ro_id} not found")
+    if "Customer SMS acknowledged" not in ro.notes:
+        ro.notes = f"{ro.notes} [Customer SMS acknowledged]"
+    audit = (
+        db.query(AuditLog)
+        .filter(AuditLog.run_id == req.run_id)
+        .first()
+        if req.run_id
+        else db.query(AuditLog).filter(AuditLog.ro_id == req.ro_id).order_by(AuditLog.id.desc()).first()
+    )
+    if audit and "[Customer SMS Confirmed]" not in audit.rationale:
+        audit.rationale = f"{audit.rationale} [Customer SMS Confirmed]"
+    db.commit()
+    return {"status": "CUSTOMER_CONFIRMED", "ro_id": req.ro_id}
 
 
 @app.post("/api/locks/{lock_id}/approve")
@@ -436,6 +516,7 @@ def approve_lock(
     lock_id: str,
     decision: ManagerDecisionRequest,
     db: Session = Depends(get_db),
+    _role: str = Depends(_require_manager_role),
 ) -> Dict[str, Any]:
     return _decide_lock(db=db, lock_id=lock_id, decision=decision, approve=True)
 
@@ -445,13 +526,42 @@ def reject_lock(
     lock_id: str,
     decision: ManagerDecisionRequest,
     db: Session = Depends(get_db),
+    _role: str = Depends(_require_manager_role),
 ) -> Dict[str, Any]:
     return _decide_lock(db=db, lock_id=lock_id, decision=decision, approve=False)
+
+
+@app.get("/api/events")
+async def stream_events(request: Request):
+    """Server-Sent Events endpoint pushing live Fixed-Ops state updates."""
+    sub_queue = event_bus.subscribe()
+
+    async def _event_generator():
+        try:
+            yield f"data: {json.dumps({'event_type': 'SSE_CONNECTED'})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    payload = sub_queue.get_nowait()
+                    yield f"data: {payload}\n\n"
+                except queue.Empty:
+                    await asyncio.sleep(0.5)
+                    yield ": keepalive\n\n"
+        finally:
+            event_bus.unsubscribe(sub_queue)
+
+    return StreamingResponse(
+        _event_generator(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/reset")
 def reset_simulation(db: Session = Depends(get_db)) -> Dict[str, str]:
     seed_database(db, reset=True)
+    event_bus.publish("SIMULATION_RESET", {"status": "reset"})
     return {"status": "reset", "message": "Dealership 3-store state reset to Bay 04 RO #4821 baseline."}
 
 

@@ -11,11 +11,13 @@ from .database import (
     ServiceBay,
     Store,
     Technician,
+    WorkflowThread,
 )
 
 
 def seed_database(db: Session, reset: bool = False) -> None:
     if reset:
+        db.query(WorkflowThread).delete()
         db.query(DeadLetterEvent).delete()
         db.query(AuditLog).delete()
         db.query(InventoryLock).delete()
