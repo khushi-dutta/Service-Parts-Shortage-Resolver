@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import os
 from pathlib import Path
 from typing import Optional
 
@@ -15,26 +16,39 @@ from sqlalchemy import (
     Text,
     create_engine,
     event,
+    text,
 )
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
 DB_PATH = Path(__file__).resolve().parent.parent / "popcorn_resolver.db"
-DATABASE_URL = f"sqlite:///{DB_PATH}"
+_raw_db_url = os.getenv("DATABASE_URL", f"sqlite:///{DB_PATH}").strip() or f"sqlite:///{DB_PATH}"
+if _raw_db_url.startswith("postgres://"):
+    DATABASE_URL = "postgresql+psycopg://" + _raw_db_url[len("postgres://"):]
+else:
+    DATABASE_URL = _raw_db_url
 
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False, "timeout": 15.0},
-    future=True,
-)
+IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
+if IS_SQLITE:
+    engine = create_engine(
+        DATABASE_URL,
+        connect_args={"check_same_thread": False, "timeout": 15.0},
+        future=True,
+    )
 
-@event.listens_for(engine, "connect")
-def _set_sqlite_pragma(dbapi_connection, _connection_record):
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA journal_mode=WAL;")
-    cursor.execute("PRAGMA foreign_keys=ON;")
-    cursor.execute("PRAGMA busy_timeout=5000;")
-    cursor.close()
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL;")
+        cursor.execute("PRAGMA foreign_keys=ON;")
+        cursor.execute("PRAGMA busy_timeout=5000;")
+        cursor.close()
+else:
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        future=True,
+    )
 
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
@@ -70,6 +84,8 @@ class PartInventory(Base):
     reserved_qty = Column(Integer, default=0, nullable=False)
     unit_cost = Column(Float, default=0.0, nullable=False)
     safety_critical = Column(Boolean, default=False, nullable=False)
+    core_charge_usd = Column(Float, default=0.0, nullable=False)
+    hazmat_class = Column(String(48), default="NONE", nullable=False)
 
     store = relationship("Store")
 
@@ -103,6 +119,7 @@ class RepairOrder(Base):
     id = Column(String(32), primary_key=True)  # e.g. RO #4821
     bay_id = Column(String(16), ForeignKey("service_bays.id"), nullable=False)
     vehicle = Column(String(120), nullable=False)
+    vin = Column(String(32), default="", nullable=False)
     customer_name = Column(String(100), nullable=False)
     required_part_id = Column(String(32), nullable=False)
     required_qty = Column(Integer, default=1, nullable=False)
@@ -133,6 +150,13 @@ class InventoryLock(Base):
     expires_at = Column(DateTime(timezone=True), nullable=False)
 
 
+class ReservationAttempt(Base):
+    __tablename__ = "reservation_attempts"
+    lock_id = Column(String(48), primary_key=True)
+    status = Column(String(32), nullable=False, default="PENDING")
+    response_json = Column(Text, nullable=False, default="{}")
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
 
@@ -153,6 +177,8 @@ class AuditLog(Base):
     constraints_checked = Column(Text, nullable=False)
     rationale = Column(Text, nullable=False)
     trace_json = Column(Text, nullable=False)
+    prev_hash = Column(String(64), default="", nullable=False)
+    record_hash = Column(String(64), default="", nullable=False)
 
 
 class DeadLetterEvent(Base):
@@ -177,8 +203,36 @@ class WorkflowThread(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
 
 
+def _ensure_sqlite_columns() -> None:
+    if not IS_SQLITE:
+        return
+    migrations = {
+        "repair_orders": [
+            ("vin", "VARCHAR(32) NOT NULL DEFAULT ''"),
+        ],
+        "parts_inventory": [
+            ("core_charge_usd", "FLOAT NOT NULL DEFAULT 0.0"),
+            ("hazmat_class", "VARCHAR(48) NOT NULL DEFAULT 'NONE'"),
+        ],
+        "audit_logs": [
+            ("prev_hash", "VARCHAR(64) NOT NULL DEFAULT ''"),
+            ("record_hash", "VARCHAR(64) NOT NULL DEFAULT ''"),
+        ],
+    }
+    with engine.begin() as conn:
+        for table, cols in migrations.items():
+            existing = {
+                row[1]
+                for row in conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            }
+            for col_name, col_def in cols:
+                if col_name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_def}"))
+
+
 def init_db() -> None:
     Base.metadata.create_all(bind=engine)
+    _ensure_sqlite_columns()
 
 
 def default_ttl_expiry(minutes: int = 10) -> datetime:

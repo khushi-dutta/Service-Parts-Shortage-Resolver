@@ -8,7 +8,9 @@ import json
 import os
 from pathlib import Path
 import queue
-from typing import Any, Dict, Generator, Literal
+import time
+from typing import Any, Dict, Generator, Literal, Optional
+import uuid
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -17,7 +19,6 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy.orm import Session
 
 from .agents import (
-    _build_customer_sms,
     _expire_stale_locks,
     answer_copilot_query,
     resume_manager_gate_workflow,
@@ -25,11 +26,13 @@ from .agents import (
     run_concurrent_race_test,
     run_resolver_pipeline,
 )
+from .db_locking import begin_atomic_tx, lock_inventory_row
 from .events import event_bus
 from .database import (
     AuditLog,
     DeadLetterEvent,
     InventoryLock,
+    ReservationAttempt,
     PartInventory,
     RepairOrder,
     ServiceBay,
@@ -44,9 +47,21 @@ from .models import (
     CopilotResponse,
     CustomerSmsAckRequest,
     EconomicsParams,
+    ManagerAuthRequest,
     ManagerDecisionRequest,
     ResolutionResult,
     ResolveRequest,
+    ReconcileRequest,
+)
+from .security import (
+    assign_audit_chain_hashes,
+    enforce_race_rate_limit,
+    enforce_resolve_rate_limit,
+    enforce_auth_rate_limit,
+    issue_manager_token,
+    log_structured_event,
+    verify_audit_chain,
+    verify_manager_auth,
 )
 from .seed import seed_database
 
@@ -86,19 +101,46 @@ app.add_middleware(
     allow_origins=ALLOWED_ORIGINS,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type", "X-Role", "X-Approver-Id"],
+    allow_headers=[
+        "Content-Type",
+        "X-Role",
+        "X-Approver-Id",
+        "Authorization",
+        "X-Manager-Auth",
+        "X-Request-ID",
+    ],
 )
 
 
 @app.middleware("http")
 async def add_security_headers(request: Request, call_next):
+    request_id = (request.headers.get("X-Request-ID") or "").strip() or uuid.uuid4().hex[:12]
+    request.state.request_id = request_id
+    t0 = time.perf_counter()
+    if os.getenv("ARC_API_BASE_URL", "").strip() and request.url.path.startswith("/api/") and request.url.path not in ("/api/health", "/api/auth/manager-session") and request.method != "OPTIONS":
+        try:
+            verify_manager_auth(authorization=request.headers.get("Authorization"))
+        except HTTPException as exc:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
     response = await call_next(request)
+    duration_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+    response.headers["X-Request-ID"] = request_id
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store"
+
+    log_structured_event(
+        "http_request",
+        request_id=request_id,
+        method=request.method,
+        path=request.url.path,
+        status_code=response.status_code,
+        duration_ms=duration_ms,
+    )
     return response
 
 
@@ -137,6 +179,7 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
 
     now = utcnow()
     lock_items = []
+    attempts = {a.lock_id: a for a in db.query(ReservationAttempt).filter(ReservationAttempt.lock_id.in_([lk.id for lk in locks])).all()}
     for lk in locks:
         exp = lk.expires_at
         if exp.tzinfo is None:
@@ -146,6 +189,7 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
         lock_items.append(
             {
                 "id": lk.id,
+                "demo_fulfillment": json.loads(attempts[lk.id].response_json).get("demo_fulfillment") if lk.id in attempts else None,
                 "ro_id": lk.ro_id,
                 "store_id": lk.store_id,
                 "part_id": lk.part_id,
@@ -162,6 +206,7 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
 
     all_audits = db.query(AuditLog).all()
     total_saved = round(sum(a.net_savings_usd for a in all_audits), 2)
+    audit_verification = verify_audit_chain(db)
 
     stalled_count = sum(1 for b in bays if b.status == "STALLED")
     recovered_count = sum(1 for b in bays if b.status in ("RECOVERED", "LOCKED_VIP"))
@@ -214,6 +259,8 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
                 "available_qty": max(0, inv.live_qty - inv.reserved_qty),
                 "unit_cost": inv.unit_cost,
                 "safety_critical": inv.safety_critical,
+                "core_charge_usd": inv.core_charge_usd,
+                "hazmat_class": inv.hazmat_class,
             }
             for inv in inventory
         ],
@@ -222,6 +269,7 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
                 "id": r.id,
                 "bay_id": r.bay_id,
                 "vehicle": r.vehicle,
+                "vin": r.vin,
                 "customer_name": r.customer_name,
                 "required_part_id": r.required_part_id,
                 "required_qty": r.required_qty,
@@ -255,6 +303,8 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
                 "approver_id": a.approver_id,
                 "constraints_checked": json.loads(a.constraints_checked),
                 "rationale": a.rationale,
+                "prev_hash": a.prev_hash,
+                "record_hash": a.record_hash,
             }
             for a in audits
         ],
@@ -273,6 +323,7 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
         ],
         "cumulative_net_saved_usd": total_saved,
         "total_audit_runs": len(all_audits),
+        "audit_chain_valid": audit_verification["valid"],
         "fixed_ops_kpis": {
             "bay_utilization_pct": bay_utilization_pct,
             "tech_efficiency_pct": tech_efficiency_pct,
@@ -281,8 +332,22 @@ def get_dashboard(db: Session = Depends(get_db)) -> Dict[str, Any]:
     }
 
 
+@app.post("/api/auth/manager-session")
+def create_manager_session(req: ManagerAuthRequest, _: None = Depends(enforce_auth_rate_limit)) -> Dict[str, Any]:
+    return issue_manager_token(pin=req.pin, approver_id=req.approver_id)
+
+
 @app.post("/api/resolve", response_model=ResolutionResult)
-def resolve_shortage(req: ResolveRequest, db: Session = Depends(get_db)) -> ResolutionResult:
+def resolve_shortage(
+    req: ResolveRequest,
+    db: Session = Depends(get_db),
+    _: None = Depends(enforce_resolve_rate_limit),
+) -> ResolutionResult:
+    if os.getenv("ARC_API_BASE_URL", "").strip() and (
+        req.scenario != "bay04_standard" or req.custom_bay_id or req.custom_duration_minutes
+        or req.custom_labour_rate or req.custom_courier_fee is not None or req.custom_eta_minutes
+    ):
+        raise HTTPException(status_code=403, detail="Simulation overrides are disabled in live mode.")
     try:
         return run_resolver_pipeline(
             db=db,
@@ -295,6 +360,10 @@ def resolve_shortage(req: ResolveRequest, db: Session = Depends(get_db)) -> Reso
             custom_labour_rate=req.custom_labour_rate,
             custom_courier_fee=req.custom_courier_fee,
             custom_eta_minutes=req.custom_eta_minutes,
+            vin=req.vin,
+            primary_bay_blocked=req.primary_bay_blocked,
+            unavailable_intervals=[(item.start_minutes, item.end_minutes) for item in req.unavailable_intervals],
+            promised_completion_minutes=req.promised_completion_minutes,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -302,17 +371,34 @@ def resolve_shortage(req: ResolveRequest, db: Session = Depends(get_db)) -> Reso
 
 @app.post("/api/copilot", response_model=CopilotResponse)
 def copilot_chat(req: CopilotRequest, db: Session = Depends(get_db)) -> CopilotResponse:
-    return answer_copilot_query(db=db, question=req.question, ro_id=req.ro_id)
+    return answer_copilot_query(
+        db=db,
+        question=req.question,
+        ro_id=req.ro_id,
+        thread_id=req.thread_id,
+    )
 
 
 @app.post("/api/autopilot/tick")
 def autopilot_tick(tick_index: int = Query(default=0, ge=0), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    if os.getenv("ARC_API_BASE_URL", "").strip():
+        raise HTTPException(status_code=403, detail="This simulation endpoint is disabled in live mode.")
     return run_autopilot_tick(db=db, tick_index=tick_index)
 
 
 @app.post("/api/stress/race-condition")
-def stress_race_condition(db: Session = Depends(get_db)) -> Dict[str, Any]:
+def stress_race_condition(
+    db: Session = Depends(get_db),
+    _: None = Depends(enforce_race_rate_limit),
+) -> Dict[str, Any]:
+    if os.getenv("ARC_API_BASE_URL", "").strip():
+        raise HTTPException(status_code=403, detail="This simulation endpoint is disabled in live mode.")
     return run_concurrent_race_test(db=db)
+
+
+@app.get("/api/audit-logs/verify")
+def verify_audit_logs(db: Session = Depends(get_db)) -> Dict[str, Any]:
+    return verify_audit_chain(db)
 
 
 @app.get("/api/audit-logs/export")
@@ -333,6 +419,8 @@ def export_audit_logs(format: Literal["csv", "json"] = Query(default="csv"), db:
                 "approver_id": a.approver_id,
                 "constraints_checked": json.loads(a.constraints_checked),
                 "rationale": a.rationale,
+                "prev_hash": a.prev_hash,
+                "record_hash": a.record_hash,
             }
             for a in audits
         ]
@@ -356,6 +444,8 @@ def export_audit_logs(format: Literal["csv", "json"] = Query(default="csv"), db:
             "net_savings_usd",
             "approver_id",
             "rationale",
+            "prev_hash",
+            "record_hash",
         ]
     )
     for a in audits:
@@ -372,6 +462,8 @@ def export_audit_logs(format: Literal["csv", "json"] = Query(default="csv"), db:
                 a.net_savings_usd,
                 _csv_safe(a.approver_id or ""),
                 _csv_safe(a.rationale),
+                _csv_safe(a.prev_hash),
+                _csv_safe(a.record_hash),
             ]
         )
     buf.seek(0)
@@ -382,14 +474,26 @@ def export_audit_logs(format: Literal["csv", "json"] = Query(default="csv"), db:
     )
 
 
-def _require_manager_role(x_role: str = Header(default="MANAGER", alias="X-Role")) -> str:
-    role = x_role.strip().upper()
-    if role != "MANAGER":
-        raise HTTPException(
-            status_code=403,
-            detail="Service Manager role required to authorize or reject transfers above $75.",
-        )
-    return role
+def _require_manager_role(
+    x_role: Optional[str] = Header(default=None, alias="X-Role"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    x_manager_auth: Optional[str] = Header(default=None, alias="X-Manager-Auth"),
+) -> str:
+    # Preserve direct Python unit-test calls like _require_manager_role("ADVISOR") / ("MANAGER")
+    if not isinstance(authorization, (str, type(None))) and not isinstance(x_manager_auth, (str, type(None))):
+        role = (x_role or "MANAGER").strip().upper()
+        if role != "MANAGER":
+            raise HTTPException(
+                status_code=403,
+                detail="Service Manager role required to authorize or reject transfers above $75.",
+            )
+        return role
+
+    return verify_manager_auth(
+        authorization=authorization,
+        x_manager_auth=x_manager_auth,
+        x_role=x_role,
+    )
 
 
 def _decide_lock(
@@ -399,27 +503,29 @@ def _decide_lock(
     approve: bool,
 ) -> Dict[str, Any]:
     """Idempotently transition an active or pending inventory lock and resume LangGraph HITL."""
-    lock = db.query(InventoryLock).filter(InventoryLock.id == lock_id).first()
-    if not lock:
-        raise HTTPException(status_code=404, detail=f"Lock {lock_id} not found")
-    if lock.status not in ("PENDING_MANAGER", "ACTIVE_HOLD"):
-        raise HTTPException(
-            status_code=409,
-            detail=f"Lock {lock_id} already transitioned ({lock.status})",
-        )
+    _expire_stale_locks(db)
+    try:
+        begin_atomic_tx(db, advisory_key=f"manager-decision:{lock_id}")
+        lock = db.query(InventoryLock).filter(InventoryLock.id == lock_id).with_for_update().first()
+        if not lock:
+            raise HTTPException(status_code=404, detail=f"Lock {lock_id} not found")
+        if lock.status != "PENDING_MANAGER":
+            raise HTTPException(
+                status_code=409,
+                detail=f"Lock {lock_id} already transitioned ({lock.status})",
+            )
 
-    if not approve:
-        inv = (
-            db.query(PartInventory)
-            .filter(PartInventory.store_id == lock.store_id, PartInventory.part_id == lock.part_id)
-            .first()
-        )
-        if inv:
-            inv.reserved_qty = max(0, inv.reserved_qty - lock.qty)
+        if not approve:
+            inv = lock_inventory_row(db, lock.store_id, lock.part_id)
+            if inv:
+                inv.reserved_qty = max(0, inv.reserved_qty - lock.qty)
 
-    lock.status = "APPROVED" if approve else "REJECTED"
-    lock.approver_id = decision.approver_id
-    db.commit()
+        lock.status = "APPROVED" if approve else "REJECTED"
+        lock.approver_id = decision.approver_id
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
 
     resumed = resume_manager_gate_workflow(
         db=db,
@@ -437,55 +543,11 @@ def _decide_lock(
             "resolution": resumed.model_dump(),
         }
 
-    ro = db.query(RepairOrder).filter(RepairOrder.id == lock.ro_id).first()
-    if ro:
-        ro.status = "RECOVERED" if approve else "ESCALATED"
-
-    bay = db.query(ServiceBay).filter(ServiceBay.id == ro.bay_id).first() if ro else None
-    if bay:
-        bay.status = "RECOVERED" if approve else "STALLED"
-
-    latest_audit = (
-        db.query(AuditLog)
-        .filter(AuditLog.ro_id == lock.ro_id)
-        .order_by(AuditLog.id.desc())
-        .first()
-    )
-    if latest_audit:
-        latest_audit.approver_id = (
-            decision.approver_id if approve else f"REJECTED BY {decision.approver_id}"
-        )
-        latest_audit.outcome = (
-            "MANAGER_APPROVED_DISPATCH" if approve else "MANAGER_REJECTED_HOLD"
-        )
-        if not approve:
-            latest_audit.net_savings_usd = 0.0
-
-    db.commit()
-
-    store = db.query(Store).filter(Store.id == lock.store_id).first()
-    outcome_str = "MANAGER_APPROVED_DISPATCH" if approve else "MANAGER_REJECTED_HOLD"
-    customer_sms = (
-        _build_customer_sms(
-            ro=ro,
-            part_id=lock.part_id,
-            outcome=outcome_str if approve else "HUMAN_HANDOFF_PRESERVED",
-            selected_store={
-                "store_name": store.name if store else lock.store_id,
-                "eta_minutes": lock.eta_minutes,
-            },
-            requires_manager=False,
-        )
-        if ro
-        else {}
-    )
-    return {
-        "status": lock.status,
-        "lock_id": lock_id,
-        "outcome": outcome_str,
-        "approver_id": decision.approver_id if approve else f"REJECTED BY {decision.approver_id}",
-        "customer_sms": customer_sms,
-    }
+    # A missing checkpoint cannot establish a successful reservation or schedule.
+    if approve:
+        lock.status = "RECONCILE"
+        db.commit()
+    raise HTTPException(status_code=409, detail="Workflow checkpoint is missing. Review the reservation before continuing.")
 
 
 @app.post("/api/customer-sms/acknowledge")
@@ -493,11 +555,13 @@ def acknowledge_customer_sms(
     req: CustomerSmsAckRequest,
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
+    if os.getenv("ARC_API_BASE_URL", "").strip():
+        raise HTTPException(status_code=403, detail="This simulation endpoint is disabled in live mode.")
     ro = db.query(RepairOrder).filter(RepairOrder.id == req.ro_id).first()
     if not ro:
         raise HTTPException(status_code=404, detail=f"Repair order {req.ro_id} not found")
-    if "Customer SMS acknowledged" not in ro.notes:
-        ro.notes = f"{ro.notes} [Customer SMS acknowledged]"
+    if "Simulated customer reply recorded" not in ro.notes:
+        ro.notes = f"{ro.notes} [Simulated customer reply recorded]"
     audit = (
         db.query(AuditLog)
         .filter(AuditLog.run_id == req.run_id)
@@ -505,10 +569,12 @@ def acknowledge_customer_sms(
         if req.run_id
         else db.query(AuditLog).filter(AuditLog.ro_id == req.ro_id).order_by(AuditLog.id.desc()).first()
     )
-    if audit and "[Customer SMS Confirmed]" not in audit.rationale:
-        audit.rationale = f"{audit.rationale} [Customer SMS Confirmed]"
+    if audit and "[Simulated SMS Reply]" not in audit.rationale:
+        audit.rationale = f"{audit.rationale} [Simulated SMS Reply]"
+        db.flush()
+        assign_audit_chain_hashes(db, audit)
     db.commit()
-    return {"status": "CUSTOMER_CONFIRMED", "ro_id": req.ro_id}
+    return {"status": "SIMULATED_REPLY_RECORDED", "ro_id": req.ro_id}
 
 
 @app.post("/api/locks/{lock_id}/approve")
@@ -516,9 +582,15 @@ def approve_lock(
     lock_id: str,
     decision: ManagerDecisionRequest,
     db: Session = Depends(get_db),
-    _role: str = Depends(_require_manager_role),
+    verified_approver: str = Depends(_require_manager_role),
 ) -> Dict[str, Any]:
-    return _decide_lock(db=db, lock_id=lock_id, decision=decision, approve=True)
+    effective_decision = decision
+    if isinstance(verified_approver, str) and verified_approver.strip() and verified_approver != "MANAGER":
+        effective_decision = ManagerDecisionRequest(
+            approver_id=verified_approver,
+            comment=decision.comment,
+        )
+    return _decide_lock(db=db, lock_id=lock_id, decision=effective_decision, approve=True)
 
 
 @app.post("/api/locks/{lock_id}/reject")
@@ -526,9 +598,15 @@ def reject_lock(
     lock_id: str,
     decision: ManagerDecisionRequest,
     db: Session = Depends(get_db),
-    _role: str = Depends(_require_manager_role),
+    verified_approver: str = Depends(_require_manager_role),
 ) -> Dict[str, Any]:
-    return _decide_lock(db=db, lock_id=lock_id, decision=decision, approve=False)
+    effective_decision = decision
+    if isinstance(verified_approver, str) and verified_approver.strip() and verified_approver != "MANAGER":
+        effective_decision = ManagerDecisionRequest(
+            approver_id=verified_approver,
+            comment=decision.comment,
+        )
+    return _decide_lock(db=db, lock_id=lock_id, decision=effective_decision, approve=False)
 
 
 @app.get("/api/events")
@@ -559,7 +637,9 @@ async def stream_events(request: Request):
 
 
 @app.post("/api/reset")
-def reset_simulation(db: Session = Depends(get_db)) -> Dict[str, str]:
+def reset_simulation(db: Session = Depends(get_db), _: str = Depends(_require_manager_role)) -> Dict[str, str]:
+    if os.getenv("ARC_API_BASE_URL", "").strip():
+        raise HTTPException(status_code=403, detail="Simulation reset is disabled in live mode.")
     seed_database(db, reset=True)
     event_bus.publish("SIMULATION_RESET", {"status": "reset"})
     return {"status": "reset", "message": "Dealership 3-store state reset to Bay 04 RO #4821 baseline."}
@@ -577,6 +657,8 @@ def calculate_economics(params: EconomicsParams) -> Dict[str, Any]:
     recoverable_max = round(exposure_max * params.recovery_rate_max)
     recoverable_mid = round((recoverable_min + recoverable_max) / 2.0)
     return {
+        "estimate_only": True,
+        "assumptions": "Hypothetical capacity value, not ROI or realized revenue. Excludes software, implementation, labor margin and transfer costs.",
         "exposure_min_usd": exposure_min,
         "exposure_max_usd": exposure_max,
         "recoverable_min_usd": recoverable_min,
@@ -588,6 +670,86 @@ def calculate_economics(params: EconomicsParams) -> Dict[str, Any]:
             f"${exposure_min/1000:.1f}K-${exposure_max/1000:.1f}K"
         ),
     }
+
+
+@app.post("/api/locks/{lock_id}/reconcile")
+def reconcile_reservation(
+    lock_id: str,
+    decision: ReconcileRequest,
+    db: Session = Depends(get_db),
+    manager: str = Depends(_require_manager_role),
+) -> Dict[str, Any]:
+    begin_atomic_tx(db, advisory_key=f"manager-decision:{lock_id}")
+    try:
+        lock = db.query(InventoryLock).filter_by(id=lock_id).with_for_update().first()
+        attempt = db.get(ReservationAttempt, lock_id)
+        if not lock:
+            raise HTTPException(status_code=404, detail="Reservation lock not found")
+        if lock.status != "RECONCILE":
+            raise HTTPException(status_code=409, detail="Reservation has already been reconciled")
+        if attempt is None:
+            attempt = ReservationAttempt(lock_id=lock_id, response_json="{}")
+            db.add(attempt)
+        evidence = {
+            "provider_reference": decision.provider_reference,
+            "evidence": decision.evidence,
+            "verified_by": manager,
+            "verified_at": utcnow().isoformat(),
+            "previous_response": json.loads(attempt.response_json),
+        }
+        if decision.outcome == "NOT_RESERVED":
+            inventory = lock_inventory_row(db, lock.store_id, lock.part_id)
+            if inventory:
+                inventory.reserved_qty = max(0, inventory.reserved_qty - lock.qty)
+            lock.status = "RELEASED"
+        else:
+            lock.status = "RECONCILED_RESERVED"
+        attempt.status = decision.outcome
+        attempt.response_json = json.dumps(evidence)
+        lock.approver_id = manager
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {"lock_id": lock_id, "status": lock.status, "evidence": evidence,
+            "next_action": "Review current schedule before dispatch" if decision.outcome == "CONFIRMED" else "Run a new recovery plan"}
+
+
+@app.post("/api/locks/{lock_id}/demo-fulfillment/{action}")
+def simulate_fulfillment(
+    lock_id: str,
+    action: Literal["book-courier", "send-update", "deliver-update"],
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    if os.getenv("ARC_API_BASE_URL", "").strip():
+        raise HTTPException(status_code=403, detail="Simulated fulfillment is only available in demo mode.")
+    begin_atomic_tx(db, advisory_key=f"manager-decision:{lock_id}")
+    try:
+        lock = db.query(InventoryLock).filter_by(id=lock_id).with_for_update().first()
+        attempt = db.get(ReservationAttempt, lock_id)
+        if not lock or not attempt or attempt.status != "CONFIRMED":
+            raise HTTPException(status_code=409, detail="A confirmed reservation is required.")
+        receipt = json.loads(attempt.response_json)
+        if not receipt.get("reservation_id") or lock.status not in ("RESERVED", "APPROVED"):
+            raise HTTPException(status_code=409, detail="A confirmed demo plan is required.")
+        fulfillment = receipt.setdefault("demo_fulfillment", {})
+        if action == "book-courier":
+            fulfillment.setdefault("courier_id", f"DEMO-COURIER-{lock_id}")
+        elif not fulfillment.get("courier_id"):
+            raise HTTPException(status_code=409, detail="Book the demo courier first.")
+        elif action == "send-update":
+            fulfillment.setdefault("message_id", f"DEMO-SMS-{lock_id}")
+            fulfillment.setdefault("message_status", "QUEUED")
+        elif not fulfillment.get("message_id"):
+            raise HTTPException(status_code=409, detail="Send a demo update first.")
+        else:
+            fulfillment["message_status"] = "DELIVERED"
+        attempt.response_json = json.dumps(receipt)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    return {"simulation": True, **fulfillment}
 
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"

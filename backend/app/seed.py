@@ -6,6 +6,7 @@ from .database import (
     AuditLog,
     DeadLetterEvent,
     InventoryLock,
+    ReservationAttempt,
     PartInventory,
     RepairOrder,
     ServiceBay,
@@ -17,6 +18,7 @@ from .database import (
 
 def seed_database(db: Session, reset: bool = False) -> None:
     if reset:
+        db.query(ReservationAttempt).delete()
         db.query(WorkflowThread).delete()
         db.query(DeadLetterEvent).delete()
         db.query(AuditLog).delete()
@@ -70,8 +72,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
     techs = [
         Technician(id="TECH-01", name="M. Vance", certifications="BRAKES,ADAS,EV_HV", hourly_rate=165.0),
         Technician(id="TECH-02", name="R. Patel", certifications="BRAKES,SUSPENSION,POWERTRAIN", hourly_rate=165.0),
-        Technician(id="TECH-03", name="D. Morales", certifications="BRAKES,DIAGNOSTICS,ALIGNMENT", hourly_rate=165.0),
-        Technician(id="TECH-04", name="S. Chen", certifications="POWERTRAIN,EV_HV,DIAGNOSTICS", hourly_rate=165.0),
+        Technician(id="TECH-03", name="D. Morales", certifications="BRAKES,DIAGNOSTICS,ALIGNMENT,ADAS", hourly_rate=165.0),
+        Technician(id="TECH-04", name="S. Chen", certifications="POWERTRAIN,EV_HV,DIAGNOSTICS,BRAKES", hourly_rate=165.0),
     ]
     db.add_all(techs)
     db.flush()
@@ -109,6 +111,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=245.0,
             safety_critical=False,
+            core_charge_usd=75.0,
+            hazmat_class="NONE (DOT Exempt)",
         ),
         PartInventory(
             store_id="STORE-02",
@@ -119,6 +123,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=245.0,
             safety_critical=False,
+            core_charge_usd=75.0,
+            hazmat_class="NONE (DOT Exempt)",
         ),
         PartInventory(
             store_id="STORE-03",
@@ -129,6 +135,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=245.0,
             safety_critical=False,
+            core_charge_usd=75.0,
+            hazmat_class="NONE (DOT Exempt)",
         ),
         # HV-410 High-Voltage Coolant Valve (zero sister stock -> vendor fallback)
         PartInventory(
@@ -140,6 +148,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=410.0,
             safety_critical=False,
+            core_charge_usd=120.0,
+            hazmat_class="CLASS 9 (HV Thermal Coolant)",
         ),
         PartInventory(
             store_id="STORE-02",
@@ -150,6 +160,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=410.0,
             safety_critical=False,
+            core_charge_usd=120.0,
+            hazmat_class="CLASS 9 (HV Thermal Coolant)",
         ),
         PartInventory(
             store_id="STORE-03",
@@ -160,6 +172,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=410.0,
             safety_critical=False,
+            core_charge_usd=120.0,
+            hazmat_class="CLASS 9 (HV Thermal Coolant)",
         ),
         # SR-774 Safety-Critical Steering Rack (VIP/Safety escalation)
         PartInventory(
@@ -171,6 +185,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=890.0,
             safety_critical=True,
+            core_charge_usd=250.0,
+            hazmat_class="NONE (DOT Exempt)",
         ),
         PartInventory(
             store_id="STORE-03",
@@ -181,6 +197,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=890.0,
             safety_critical=True,
+            core_charge_usd=250.0,
+            hazmat_class="NONE (DOT Exempt)",
         ),
         # Local parts for backfill jobs RO #4829 & RO #4833
         PartInventory(
@@ -192,6 +210,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=48.0,
             safety_critical=False,
+            core_charge_usd=0.0,
+            hazmat_class="NONE (DOT Exempt)",
         ),
         PartInventory(
             store_id="STORE-01",
@@ -202,6 +222,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
             reserved_qty=0,
             unit_cost=95.0,
             safety_critical=False,
+            core_charge_usd=0.0,
+            hazmat_class="NONE (DOT Exempt)",
         ),
     ]
     db.add_all(parts)
@@ -212,6 +234,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
             id="RO #4821",
             bay_id="BAY-04",
             vehicle="2024 Audi Q7 · 3.0T",
+            vin="WA1VAAF77RD018421",
             customer_name="E. Mercer",
             required_part_id="BC-902",
             required_qty=1,
@@ -228,6 +251,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
             id="RO #4829",
             bay_id="BAY-04",
             vehicle="2023 BMW X3 · xDrive30i",
+            vin="5UX53DP08P9R14829",
             customer_name="A. Lin",
             required_part_id="AF-112",
             required_qty=1,
@@ -244,6 +268,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
             id="RO #4833",
             bay_id="BAY-04",
             vehicle="2024 Volvo XC60 · Recharge",
+            vin="YV4H60RM5R1048330",
             customer_name="J. Ortega",
             required_part_id="SP-204",
             required_qty=1,
@@ -260,6 +285,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
             id="RO #4840",
             bay_id="BAY-07",
             vehicle="2025 Porsche Macan EV",
+            vin="WP1AB2A56SLB44840",
             customer_name="VIP · S. Kapoor",
             required_part_id="SR-774",
             required_qty=1,

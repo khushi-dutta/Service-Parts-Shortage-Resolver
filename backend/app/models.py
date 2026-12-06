@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 ScenarioType = Literal[
     "bay04_standard",
+    "judge_case",
     "no_stock_sisters",
     "outdated_inventory",
     "duplicate_reservation",
@@ -16,16 +17,36 @@ ScenarioType = Literal[
 ]
 
 
+class BusyInterval(BaseModel):
+    start_minutes: int = Field(ge=0, le=389)
+    end_minutes: int = Field(ge=1, le=390)
+
+    @model_validator(mode="after")
+    def ordered(self):
+        if self.end_minutes <= self.start_minutes:
+            raise ValueError("End must follow start")
+        return self
+
+
 class ResolveRequest(BaseModel):
     ro_id: str = Field(default="RO #4821", min_length=2, max_length=32, description="Target repair order ID")
     part_id: Optional[str] = Field(default=None, min_length=2, max_length=32, description="Override part SKU")
     qty: int = Field(default=1, ge=1, le=10)
     scenario: ScenarioType = Field(default="bay04_standard")
+    vin: Optional[str] = Field(default=None, max_length=32)
+    primary_bay_blocked: bool = False
+    unavailable_intervals: List[BusyInterval] = Field(default_factory=list, max_length=50)
+    promised_completion_minutes: int = Field(default=390, ge=1, le=390)
     custom_bay_id: Optional[str] = Field(default=None, pattern=r"^BAY-\d{2}$")
     custom_duration_minutes: Optional[int] = Field(default=None, ge=30, le=480)
     custom_labour_rate: Optional[float] = Field(default=None, ge=50.0, le=500.0)
     custom_courier_fee: Optional[float] = Field(default=None, ge=0.0, le=300.0)
     custom_eta_minutes: Optional[int] = Field(default=None, ge=10, le=240)
+
+
+class ManagerAuthRequest(BaseModel):
+    pin: str = Field(..., min_length=1, max_length=64)
+    approver_id: str = Field(default="MGR-T1-409 (K. Dutta)", min_length=2, max_length=64)
 
 
 class ManagerDecisionRequest(BaseModel):
@@ -36,6 +57,7 @@ class ManagerDecisionRequest(BaseModel):
 class CopilotRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=600)
     ro_id: str = Field(default="RO #4821", min_length=2, max_length=32)
+    thread_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class CopilotResponse(BaseModel):
@@ -91,6 +113,9 @@ class ResolutionResult(BaseModel):
     courier_cost_usd: float
     swap_buffer_usd: float
     net_saved_usd: float
+    estimate_only: bool = True
+    dispatch_status: str = "NOT_DISPATCHED"
+    economics_basis: str = "Scheduled primary-bay backfill during transit, valued at labor rate, minus courier and 5-minute staging estimate. Not realized revenue or profit."
     schedule_before: List[Dict[str, Any]]
     schedule_after: List[Dict[str, Any]]
     timeline: List[Dict[str, Any]]
@@ -103,3 +128,11 @@ class ResolutionResult(BaseModel):
     solver_telemetry: Dict[str, Any] = {}
     thread_id: Optional[str] = None
     interrupted: bool = False
+    vin_fitment: Optional[Dict[str, Any]] = None
+    cascaded_to_bay: Optional[str] = None
+
+
+class ReconcileRequest(BaseModel):
+    outcome: Literal["CONFIRMED", "NOT_RESERVED"]
+    evidence: str = Field(min_length=10, max_length=1000)
+    provider_reference: str = Field(min_length=1, max_length=128)

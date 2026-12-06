@@ -1119,7 +1119,7 @@ input[type="range"].styled-range {
   padding: 14px;
   margin-bottom: 14px;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px;
   align-items: end;
 }
@@ -1164,9 +1164,6 @@ input[type="range"].styled-range {
   .chaos-grid,
   .action-banner {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .custom-lab-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
   .banner-metric-cell {
     padding-left: 0;

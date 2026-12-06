@@ -1,22 +1,20 @@
+import { money } from "./presentation";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Activity,
   AlertTriangle,
   Bot,
   CheckCircle2,
   Clock,
-  Cpu,
-  Moon,
+  KeyRound,
   Play,
   Radio,
   RefreshCw,
-  ShieldAlert,
-  Sun,
   TrendingUp,
   Truck,
   Wrench,
   Zap,
 } from "lucide-react";
+import { CommandRail } from "./components/CommandRail";
 import { ConsoleView } from "./components/ConsoleView";
 import { OrchestrationView } from "./components/OrchestrationView";
 import { GuardrailsView } from "./components/GuardrailsView";
@@ -24,6 +22,15 @@ import { EconomicsView } from "./components/EconomicsView";
 import { CopilotDrawer } from "./components/CopilotDrawer";
 
 const GUARDRAIL_SCENARIOS = [
+  {
+    scenario: "judge_case",
+    roId: "RO #4821",
+    label: "Deadline recovery demo",
+    short: "13:45 promise · $92 transfer",
+    response: "Fit two ready jobs before the part arrives and protect the promised completion.",
+    badge: "DEMO",
+    tone: "accent",
+  },
   {
     scenario: "bay04_standard",
     roId: "RO #4821",
@@ -113,13 +120,20 @@ function toneBadgeClass(tone) {
   return "badge badge-stone";
 }
 
+function createThreadId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `copilot-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `copilot-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function App() {
   const [theme, setTheme] = useState("obsidian");
   const [activeView, setActiveView] = useState("console");
   const [dashboard, setDashboard] = useState(null);
   const [resolution, setResolution] = useState(() => {
     try {
-      const saved = sessionStorage.getItem("popcorn_last_resolution");
+      const saved = sessionStorage.getItem("popcorn_last_resolution_v2");
       return saved ? JSON.parse(saved) : null;
     } catch {
       return null;
@@ -138,13 +152,19 @@ export default function App() {
   const expiredSyncRef = useRef(false);
 
   const [userRole, setUserRole] = useState("MANAGER");
+  const [managerPin, setManagerPin] = useState("");
+  const [signInRequest, setSignInRequest] = useState(null);
+  const [managerToken, setManagerToken] = useState(null);
+  const [managerAuthStatus, setManagerAuthStatus] = useState("idle");
+
   const [sseConnected, setSseConnected] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [copilotInput, setCopilotInput] = useState("");
+  const [copilotThreadId, setCopilotThreadId] = useState(createThreadId);
   const [copilotMessages, setCopilotMessages] = useState([
     {
       role: "bot",
-      text: "Service Advisor Copilot online. Ask me about sister-store ranking, Net Savings Math, atomic locks, or tell me which RO to recover.",
+      text: "Service Advisor Copilot online. Ask me about sister-store ranking, Capacity Estimate, atomic locks, or tell me which RO to recover.",
       facts: ["Connected to 3-store SQLite & LangGraph state"],
     },
   ]);
@@ -182,9 +202,9 @@ export default function App() {
   useEffect(() => {
     try {
       if (resolution) {
-        sessionStorage.setItem("popcorn_last_resolution", JSON.stringify(resolution));
+        sessionStorage.setItem("popcorn_last_resolution_v2", JSON.stringify(resolution));
       } else {
-        sessionStorage.removeItem("popcorn_last_resolution");
+        sessionStorage.removeItem("popcorn_last_resolution_v2");
       }
     } catch {
       // ignore storage quota errors
@@ -196,6 +216,47 @@ export default function App() {
       if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     };
   }, []);
+
+  // Exchange the submitted PIN for a signed manager session.
+  useEffect(() => {
+    if (userRole !== "MANAGER" || !signInRequest) {
+      setManagerToken(null);
+      setManagerAuthStatus("idle");
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    async function signIn() {
+      try {
+        const res = await fetch("/api/auth/manager-session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ pin: signInRequest.pin }),
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          const token = data.access_token || null;
+          setManagerToken(token);
+          setManagerAuthStatus(token ? "verified" : "unavailable");
+        } else if (res.status === 401 || res.status === 403) {
+          setManagerToken(null);
+          setManagerAuthStatus("invalid");
+        } else {
+          setManagerToken(null);
+          setManagerAuthStatus("unavailable");
+        }
+      } catch (err) {
+        if (err.name !== "AbortError") {
+          setManagerToken(null);
+          setManagerAuthStatus("unavailable");
+        }
+      }
+    }
+
+    signIn();
+    return () => controller.abort();
+  }, [userRole, signInRequest]);
 
   const showToast = useCallback((title, detail, tone = "emerald") => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -278,6 +339,18 @@ export default function App() {
           body.custom_labour_rate = Number(customOverrides.labourRate);
           body.custom_courier_fee = Number(customOverrides.courierFee);
           body.custom_eta_minutes = Number(customOverrides.etaMinutes);
+          const shiftOffset = (time) => {
+            const [hours, minutes] = time.split(":").map(Number);
+            return hours * 60 + minutes - 630;
+          };
+          if (customOverrides.busyStart || customOverrides.busyEnd) {
+            if (!customOverrides.busyStart || !customOverrides.busyEnd) throw new Error("Enter both times for the unavailable period.");
+            body.unavailable_intervals = [{
+              start_minutes: shiftOffset(customOverrides.busyStart),
+              end_minutes: shiftOffset(customOverrides.busyEnd),
+            }];
+          }
+          if (customOverrides.promise) body.promised_completion_minutes = shiftOffset(customOverrides.promise);
         }
         const res = await fetch("/api/resolve", {
           method: "POST",
@@ -291,7 +364,7 @@ export default function App() {
         showToast(
           `${data.run_id} · ${data.outcome}`,
           data.net_saved_usd > 0
-            ? `+$${data.net_saved_usd.toFixed(0)} net saved (${data.decision_latency_display})`
+            ? `${money(data.net_saved_usd)} estimated net capacity (${data.decision_latency_display})`
             : data.guardrail_triggered,
           data.net_saved_usd > 0 ? "emerald" : "crimson"
         );
@@ -322,7 +395,7 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [fetchDashboard, showToast]);
+  }, [fetchDashboard, showToast, managerToken]);
 
   const triggerAutopilotTick = useCallback(async () => {
     try {
@@ -345,9 +418,10 @@ export default function App() {
   }, [fetchDashboard]);
 
   const sendCopilot = useCallback(
-    async (text) => {
+    async (text, explicitThreadId) => {
       const prompt = (text ?? copilotInput).trim();
       if (!prompt || copilotLoading) return;
+      const activeThreadId = explicitThreadId || copilotThreadId;
       setCopilotInput("");
       setCopilotLoading(true);
       setCopilotMessages((prev) => [...prev, { role: "user", text: prompt }]);
@@ -355,9 +429,21 @@ export default function App() {
         const res = await fetch("/api/copilot", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question: prompt, ro_id: selectedRo }),
+          body: JSON.stringify({
+            question: prompt,
+            ro_id: selectedRo,
+            thread_id: activeThreadId,
+          }),
         });
         const data = await res.json();
+        if (data.thread_id && data.thread_id !== copilotThreadId) {
+          setCopilotThreadId(data.thread_id);
+        }
+        if (data.resolution) {
+          setResolution(data.resolution);
+          setSmsConfirmed(false);
+          await fetchDashboard();
+        }
         setCopilotMessages((prev) => [
           ...prev,
           {
@@ -367,6 +453,10 @@ export default function App() {
             action: data.suggested_action,
             mode: data.mode,
             toolsInvoked: data.tools_invoked,
+            threadId: data.thread_id || activeThreadId,
+            multiTurn: data.multi_turn,
+            turnCount: data.turn_count,
+            reschedule: data.reschedule || data.cp_sat_reschedule || Boolean(data.resolution),
           },
         ]);
       } catch (err) {
@@ -378,7 +468,7 @@ export default function App() {
         setCopilotLoading(false);
       }
     },
-    [copilotInput, copilotLoading, selectedRo]
+    [copilotInput, copilotLoading, copilotThreadId, fetchDashboard, selectedRo]
   );
 
   const handleAcknowledgeSms = useCallback(async () => {
@@ -392,7 +482,7 @@ export default function App() {
       if (!res.ok) throw new Error("Failed to log customer acknowledgement");
       setSmsConfirmed(true);
       await fetchDashboard();
-      showToast("Customer Replied: OK", `Digital service approval logged to ${targetRoId} audit trail.`);
+      showToast("Demo reply recorded", `Simulated acknowledgement logged to ${targetRoId} audit trail.`);
     } catch (err) {
       setErrorMsg(err.message || "SMS acknowledgement failed");
     }
@@ -406,7 +496,8 @@ export default function App() {
     setAutopilotOn(false);
     setSmsConfirmed(false);
     try {
-      await fetch("/api/reset", { method: "POST" });
+      const response = await fetch("/api/reset", { method: "POST", headers: { Authorization: `Bearer ${managerToken || ""}` } });
+      if (!response.ok) throw new Error("Reset requires an authenticated manager session.");
       setResolution(null);
       setSelectedRo("RO #4821");
       await fetchDashboard();
@@ -416,18 +507,26 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [fetchDashboard, showToast]);
+  }, [fetchDashboard, showToast, managerToken]);
 
   const handleLockDecision = async (lockId, action) => {
     setLoading(true);
     setErrorMsg("");
     try {
+      const headers = {
+        "Content-Type": "application/json",
+        "X-Role": userRole,
+      };
+      if (userRole === "MANAGER") {
+        if (!managerToken) throw new Error("Sign in as a manager first.");
+        if (managerToken) {
+          headers["Authorization"] = `Bearer ${managerToken}`;
+        }
+      }
+
       const res = await fetch(`/api/locks/${lockId}/${action}`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Role": userRole,
-        },
+        headers,
         body: JSON.stringify({ approver_id: "MGR-T1-409 (K. Dutta)" }),
       });
       if (!res.ok) {
@@ -450,7 +549,7 @@ export default function App() {
                 approver_id: decisionData.approver_id,
                 guardrail_triggered:
                   action === "approve"
-                    ? "Manager approved transfer (> $75) -> Courier dispatched"
+                    ? "Manager approved reservation (> $75)"
                     : "Manager rejected transfer (> $75) -> Atomic hold released",
                 net_saved_usd: action === "reject" ? 0 : prev.net_saved_usd,
                 customer_sms:
@@ -580,140 +679,17 @@ export default function App() {
   return (
     <div className="app-shell">
       {/* LEFT NAVIGATION RAIL */}
-      <aside className="app-rail">
-        <div>
-          <div className="brand-lockup">
-            <div className="brand-mark">SR</div>
-            <div>
-              <div className="brand-name">Shortage Resolver</div>
-              <div className="brand-sub">Fixed-Ops Command</div>
-            </div>
-          </div>
-
-          <div className="rail-section-label">Workspace</div>
-          <nav className="rail-nav">
-            <button
-              className={`rail-btn ${activeView === "console" ? "active" : ""}`}
-              onClick={() => setActiveView("console")}
-            >
-              <span className="rail-btn-left">
-                <Activity size={15} className="rail-btn-icon" /> Recovery Console
-              </span>
-              <span className="rail-count">{resolution?.bay_id || "BAY-04"}</span>
-            </button>
-
-            <button
-              className={`rail-btn ${activeView === "orchestration" ? "active" : ""}`}
-              onClick={() => setActiveView("orchestration")}
-            >
-              <span className="rail-btn-left">
-                <Cpu size={15} className="rail-btn-icon" /> LangGraph &amp; Bays
-              </span>
-              <span className="rail-count">{dashboard?.bays?.length ?? 20}</span>
-            </button>
-
-            <button
-              className={`rail-btn ${activeView === "guardrails" ? "active" : ""}`}
-              onClick={() => setActiveView("guardrails")}
-            >
-              <span className="rail-btn-left">
-                <ShieldAlert size={15} className="rail-btn-icon" /> Chaos &amp; Guardrails
-              </span>
-              <span
-                className="rail-count"
-                style={
-                  pendingApprovals > 0
-                    ? { color: "var(--amber)", borderColor: "var(--amber-border)" }
-                    : undefined
-                }
-              >
-                {pendingApprovals > 0 ? `${pendingApprovals} hold` : "8"}
-              </span>
-            </button>
-
-            <button
-              className={`rail-btn ${activeView === "economics" ? "active" : ""}`}
-              onClick={() => setActiveView("economics")}
-            >
-              <span className="rail-btn-left">
-                <TrendingUp size={15} className="rail-btn-icon" /> Dealership ROI
-              </span>
-              <span className="rail-count">${Math.round(econOutput.recMid / 1000)}K</span>
-            </button>
-          </nav>
-
-          <div className="rail-section-label">Fixed-Ops Health</div>
-          <div className="rail-status-card" style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-            <div>
-              <div className="rail-health-row">
-                <span style={{ color: "var(--ink-muted)" }}>Bay Utilization</span>
-                <strong className="tabular-nums" style={{ fontFamily: "var(--font-mono)", color: "var(--emerald)" }}>
-                  {fixedOps.bay_utilization_pct}%
-                </strong>
-              </div>
-              <div className="rail-health-bar">
-                <div className="rail-health-fill" style={{ width: `${fixedOps.bay_utilization_pct}%` }} />
-              </div>
-            </div>
-
-            <div>
-              <div className="rail-health-row">
-                <span style={{ color: "var(--ink-muted)" }}>Tech Efficiency</span>
-                <strong className="tabular-nums" style={{ fontFamily: "var(--font-mono)", color: "var(--ink-primary)" }}>
-                  {fixedOps.tech_efficiency_pct}%
-                </strong>
-              </div>
-              <div className="rail-health-bar">
-                <div
-                  className="rail-health-fill"
-                  style={{ width: `${fixedOps.tech_efficiency_pct}%`, background: "var(--accent)" }}
-                />
-              </div>
-            </div>
-
-            <div className="rail-health-row" style={{ paddingTop: 2 }}>
-              <span style={{ color: "var(--ink-muted)" }}>CSI Risk</span>
-              <strong
-                style={{
-                  fontFamily: "var(--font-mono)",
-                  color: fixedOps.csi_risk_score === "LOW" ? "var(--emerald)" : "var(--amber)",
-                }}
-              >
-                {fixedOps.csi_risk_score}
-              </strong>
-            </div>
-          </div>
-        </div>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          <div className="rail-status-card">
-            <div className="meta-label">Session Net Saved</div>
-            <div
-              className="tabular-nums"
-              style={{
-                fontFamily: "var(--font-mono)",
-                fontSize: 20,
-                fontWeight: 700,
-                color: "var(--emerald)",
-              }}
-            >
-              +${dashboard ? dashboard.cumulative_net_saved_usd.toFixed(0) : "0"}
-            </div>
-            <div style={{ fontSize: 11, color: "var(--ink-faint)", marginTop: 2 }}>
-              ISO/IEC 42001 audited · {dashboard?.total_audit_runs ?? dashboard?.audit_logs?.length ?? 0} runs
-            </div>
-          </div>
-
-          <button
-            className="btn btn-ghost"
-            style={{ justifyContent: "center" }}
-            onClick={() => setTheme((t) => (t === "obsidian" ? "porcelain" : "obsidian"))}
-          >
-            {theme === "obsidian" ? <Sun size={14} /> : <Moon size={14} />}
-            {theme === "obsidian" ? "Porcelain Light" : "Obsidian Dark"}
-          </button>
-        </div>
-      </aside>
+      <CommandRail
+        activeView={activeView}
+        setActiveView={setActiveView}
+        resolution={resolution}
+        dashboard={dashboard}
+        pendingApprovals={pendingApprovals}
+        econOutput={econOutput}
+        fixedOps={fixedOps}
+        theme={theme}
+        setTheme={setTheme}
+      />
 
       {/* MAIN WORKSPACE */}
       <div className="app-main">
@@ -738,13 +714,72 @@ export default function App() {
             <select
               className="select-input"
               value={userRole}
-              onChange={(e) => setUserRole(e.target.value)}
+              onChange={(e) => { setSignInRequest(null); setUserRole(e.target.value); }}
               aria-label="Active Persona Role"
               title="Switch persona role to test >$75 Manager Gate RBAC enforcement"
             >
               <option value="MANAGER">Role: Service Manager</option>
               <option value="ADVISOR">Role: Service Advisor</option>
             </select>
+
+            {userRole === "MANAGER" && (
+              <label
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  background: "var(--bg-elevated)",
+                  border: `1px solid ${
+                    managerAuthStatus === "invalid"
+                      ? "var(--crimson-border)"
+                      : managerAuthStatus === "verified"
+                      ? "var(--emerald-border)"
+                      : "var(--border-strong)"
+                  }`,
+                  borderRadius: 8,
+                  padding: "4px 8px",
+                  fontSize: 11.5,
+                  color: "var(--ink-muted)",
+                }}
+                title={
+                  managerAuthStatus === "verified"
+                    ? "Manager Auth session token active"
+                    : managerAuthStatus === "invalid"
+                    ? "Manager PIN rejected by /api/auth/manager-session"
+                    : "Enter the PIN configured by your server administrator"
+                }
+              >
+                <KeyRound
+                  size={12}
+                  style={{
+                    color:
+                      managerAuthStatus === "verified"
+                        ? "var(--emerald)"
+                        : managerAuthStatus === "invalid"
+                        ? "var(--crimson)"
+                        : "var(--accent)",
+                  }}
+                />
+                <span>PIN</span>
+                <input
+                  type="password"
+                  aria-label="Manager PIN"
+                  value={managerPin}
+                  onChange={(e) => setManagerPin(e.target.value)}
+                  maxLength={64}
+                  style={{
+                    width: 48,
+                    background: "transparent",
+                    border: "none",
+                    outline: "none",
+                    color: "var(--ink-primary)",
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 12,
+                  }}
+                />
+                <button type="button" className="btn btn-sm" disabled={!managerPin} onClick={() => setSignInRequest({ pin: managerPin })}>Sign in</button>
+              </label>
+            )}
 
             <button
               className={`btn ${autopilotOn ? "btn-emerald" : ""}`}
@@ -783,7 +818,7 @@ export default function App() {
               {loading ? "Solving..." : "Run Resolver"}
             </button>
 
-            <button className="btn btn-ghost" disabled={loading} onClick={handleReset} title="Reset baseline">
+            <button className="btn btn-ghost" disabled={loading} onClick={handleReset} title="Reset baseline (manager authentication required)">
               <RefreshCw size={13} /> Reset
             </button>
           </div>
@@ -835,6 +870,7 @@ export default function App() {
           )}
 
           {/* PERSISTENT TOP KPI STRIP */}
+          <p className="card-subtitle" role="note">Planning simulator: seeded inventory and catalog matches. Schedules are proposals; courier dispatch, OEM verification and SMS delivery are not connected. Capacity values are estimates, not realized savings.</p>
           <div className="kpi-strip">
             <div className="kpi-tile">
               <div className="kpi-tile-head">
@@ -851,7 +887,7 @@ export default function App() {
 
             <div className="kpi-tile">
               <div className="kpi-tile-head">
-                <span>Net Recovery (Run)</span>
+                <span>Estimated Net Capacity</span>
                 <span className="kpi-icon-well">
                   <TrendingUp size={13} style={{ color: "var(--emerald)" }} />
                 </span>
@@ -866,13 +902,11 @@ export default function App() {
                 }}
               >
                 {resolution
-                  ? resolution.net_saved_usd > 0
-                    ? `+$${resolution.net_saved_usd.toFixed(0)}`
-                    : "$0"
+                  ? money(resolution.net_saved_usd)
                   : "$0"}
               </div>
               <div className="kpi-tile-sub">
-                vs. -${resolution ? resolution.before_loss_usd.toFixed(0) : "412"} manual blockage
+                Capacity estimate only; not realized profit
               </div>
             </div>
 
@@ -951,6 +985,8 @@ export default function App() {
 
           {activeView === "guardrails" && (
             <GuardrailsView
+              managerToken={managerToken}
+              refreshDashboard={fetchDashboard}
               loading={loading}
               raceResult={raceResult}
               runRaceTest={runRaceTest}
@@ -977,6 +1013,7 @@ export default function App() {
         copilotInput={copilotInput}
         setCopilotInput={setCopilotInput}
         copilotLoading={copilotLoading}
+        copilotThreadId={copilotThreadId}
         sendCopilot={sendCopilot}
         runScenario={runScenario}
         setActiveView={setActiveView}

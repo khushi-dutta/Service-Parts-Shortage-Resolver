@@ -1,3 +1,4 @@
+import { money } from "../presentation";
 import React, { useMemo, useState } from "react";
 
 /**
@@ -7,19 +8,18 @@ import React, { useMemo, useState } from "react";
 export function NetRecoveryWaterfallChart({ resolution }) {
   const [hovered, setHovered] = useState(null);
 
-  const beforeLoss = resolution?.before_loss_usd ?? 412;
-  const gross = resolution?.gross_recovered_usd ?? 412;
-  const courier = resolution?.courier_cost_usd ?? 18;
-  const swap = resolution?.swap_buffer_usd ?? 9;
-  const net = resolution?.net_saved_usd ?? 385;
+  const beforeLoss = resolution?.before_loss_usd ?? 0;
+  const gross = resolution?.gross_recovered_usd ?? 0;
+  const courier = resolution?.courier_cost_usd ?? 0;
+  const swap = resolution?.swap_buffer_usd ?? 0;
+  const net = resolution?.net_saved_usd ?? 0;
 
-  const isFallback = net <= 0;
-  const maxVal = Math.max(beforeLoss, gross, 100) * 1.15;
+  const maxVal = Math.max(beforeLoss, gross, courier, swap, Math.abs(net), 100) * 1.15;
 
   const bars = [
     {
       id: "manual",
-      label: "Manual Loss",
+      label: "Exposure",
       value: -beforeLoss,
       display: `-$${beforeLoss.toFixed(0)}`,
       heightVal: beforeLoss,
@@ -28,10 +28,10 @@ export function NetRecoveryWaterfallChart({ resolution }) {
     },
     {
       id: "gross",
-      label: "Gross Labor",
+      label: "Capacity",
       value: gross,
       display: `+$${gross.toFixed(0)}`,
-      heightVal: isFallback ? 0 : gross,
+      heightVal: gross,
       color: "var(--stone)",
       detail: "Billable bay capacity preserved via backfill",
     },
@@ -55,12 +55,12 @@ export function NetRecoveryWaterfallChart({ resolution }) {
     },
     {
       id: "net",
-      label: "Net Saved",
+      label: "Net Estimate",
       value: net,
-      display: net > 0 ? `+$${net.toFixed(0)}` : "$0",
-      heightVal: Math.max(0, net),
+      display: money(net),
+      heightVal: Math.abs(net),
       color: net > 0 ? "var(--emerald)" : "var(--crimson)",
-      detail: net > 0 ? "Confirmed fixed-ops margin protection" : "Escalated / held — zero automated net gain",
+      detail: net > 0 ? "Estimated capacity value after costs, not profit" : "Estimated costs exceed capacity value",
     },
   ];
 

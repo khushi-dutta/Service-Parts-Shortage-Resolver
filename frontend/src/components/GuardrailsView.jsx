@@ -1,8 +1,11 @@
 import React, { useMemo, useState } from "react";
 import { Download, ShieldCheck, Zap } from "lucide-react";
 import { AuditTelemetryCharts } from "./Charts";
+import { GuardrailsMatrix } from "./GuardrailsMatrix";
 
 export function GuardrailsView({
+  managerToken,
+  refreshDashboard,
   loading,
   raceResult,
   runRaceTest,
@@ -14,6 +17,26 @@ export function GuardrailsView({
   toneBadgeClass,
   formatCountdown,
 }) {
+  const [reconcileId, setReconcileId] = useState("");
+  const [reference, setReference] = useState("");
+  const [evidence, setEvidence] = useState("");
+  const [reconcileMessage, setReconcileMessage] = useState("");
+  const [reconciling, setReconciling] = useState(false);
+  async function reconcile(outcome) {
+    setReconciling(true);
+    try {
+      const response = await fetch(`/api/locks/${encodeURIComponent(reconcileId)}/reconcile`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${managerToken || ""}` },
+        body: JSON.stringify({ outcome, provider_reference: reference, evidence }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || "Reconciliation failed");
+      setReconcileMessage(result.next_action);
+      await refreshDashboard();
+    } catch (error) { setReconcileMessage(error.message); }
+    finally { setReconciling(false); }
+  }
   const [auditFilter, setAuditFilter] = useState("ALL");
 
   const filteredAudits = useMemo(() => {
@@ -25,6 +48,23 @@ export function GuardrailsView({
 
   return (
     <>
+      <section className="card">
+        <h3>Resolve an uncertain reservation</h3>
+        <p>Check the DMS using the lock ID. Record the provider reference and what you verified before releasing or confirming the hold.</p>
+        <label>Reservation hold
+          <select value={reconcileId} onChange={e => { setReconcileId(e.target.value); setReference(""); setEvidence(""); }}>
+            <option value="">Choose an uncertain hold</option>
+            {(dashboard?.locks || []).filter(lock => lock.status === "RECONCILE").map(lock =>
+              <option key={lock.id} value={lock.id}>{lock.ro_id} · {lock.part_id} · {lock.id}</option>
+            )}
+          </select>
+        </label>
+        <label>Provider reference<input value={reference} onChange={e => setReference(e.target.value)} /></label>
+        <label>Verification evidence<textarea value={evidence} onChange={e => setEvidence(e.target.value)} /></label>
+        <button disabled={reconciling || !managerToken || !reconcileId || !reference || evidence.length < 10} onClick={() => reconcile("CONFIRMED")}>Confirm existing reservation</button>
+        <button disabled={reconciling || !managerToken || !reconcileId || !reference || evidence.length < 10} onClick={() => reconcile("NOT_RESERVED")}>Confirm no reservation and release hold</button>
+        <p role="status">{reconcileMessage}</p>
+      </section>
       {/* Telemetry Charts */}
       <AuditTelemetryCharts auditLogs={dashboard?.audit_logs || []} />
 
@@ -84,44 +124,12 @@ export function GuardrailsView({
       </div>
 
       {/* Enterprise Failure Handling & Guardrail Matrix */}
-      <div className="card" style={{ marginBottom: 18 }}>
-        <div className="card-header">
-          <div className="card-eyebrow">ENTERPRISE FAILURE HANDLING &amp; GUARDRAIL MATRIX</div>
-          <span className="badge badge-stone">Live Chaos Injection</span>
-        </div>
-        <div className="table-scroll">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Failure / Edge Scenario</th>
-                <th>Automated System Response</th>
-                <th>Guardrail</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {guardrailScenarios.map((g) => (
-                <tr key={g.scenario}>
-                  <td style={{ fontWeight: 600, color: "var(--ink-primary)" }}>{g.label}</td>
-                  <td>{g.response}</td>
-                  <td>
-                    <span className={toneBadgeClass(g.tone)}>{g.badge}</span>
-                  </td>
-                  <td>
-                    <button
-                      className="btn btn-sm"
-                      disabled={loading}
-                      onClick={() => runScenario(g.scenario, g.roId)}
-                    >
-                      <Zap size={12} /> Trigger
-                    </button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <GuardrailsMatrix
+        guardrailScenarios={guardrailScenarios}
+        toneBadgeClass={toneBadgeClass}
+        loading={loading}
+        runScenario={runScenario}
+      />
 
       {/* Atomic Inventory Locks + Dead-Letter Queue */}
       <div className="split-2">

@@ -1,0 +1,12 @@
+{
+  "dataset": "30 synthetic scenarios; no dealership observations",
+  "baseline": "Same supplier and ETA. Wait, then repair around busy periods; no backfill.",
+  "limitations": "Baseline is a specified policy, not measured advisor behavior. Capacity is hypothetical. Availability is one bay and technician combined.",
+  "cases": 30,
+  "baseline_infeasible": 6,
+  "resolver_infeasible": 6,
+  "resolver_median_decision_ms": 8.77,
+  "resolver_proposed_transfer_cost_usd": 432,
+  "baseline_proposed_transfer_cost_usd": 432,
+  "transit_capacity_minutes": 510.0
+}

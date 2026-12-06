@@ -17,13 +17,13 @@ export function EconomicsView({ econ, setEcon, econOutput }) {
       <div className="card" style={{ marginBottom: 18 }}>
         <div className="card-header">
           <div>
-            <div className="card-eyebrow">12-MONTH CUMULATIVE ROI PROJECTION ({econ.active_bays} BAYS)</div>
+            <div className="card-eyebrow">12-MONTH CAPACITY SCENARIO ({econ.active_bays} BAYS)</div>
             <div className="card-subtitle">
-              Real-time simulation of annualized fixed-ops capacity recovery as sliders change
+              Assumption-based capacity estimate, not ROI or profit. Excludes software, implementation, transfer costs and labor margin.
             </div>
           </div>
           <span className="badge badge-emerald">
-            Annualized Recovery: +${annualMid}K / yr
+            Hypothetical Capacity: +${annualMid}K / yr
           </span>
         </div>
         <EconomicsProjectionChart econOutput={econOutput} />

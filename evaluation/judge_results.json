@@ -1,0 +1,235 @@
+{
+  "source": "Seven hand-authored synthetic scenarios, including an intentionally discriminating flagship",
+  "baseline": "Longest ready job first, with the same fixed bookings, staging, supplier quote, ETA, backfill cutoff and customer promise",
+  "clock": "Offsets in minutes from 10:30 local demo time; null completion means no plan",
+  "timings": "Local compute time only; human decision time was not measured",
+  "cases": [
+    {
+      "case": "Flagship: two jobs fill the wait",
+      "eta_minutes": 45,
+      "repair_duration_minutes": 150,
+      "promised_completion_offset": 195,
+      "busy_intervals": [
+        [
+          195,
+          225
+        ]
+      ],
+      "ready_job_minutes": [
+        25,
+        20,
+        20
+      ],
+      "baseline_completion_offset": 195,
+      "resolver_completion_offset": 195,
+      "baseline_backfill_slots": [
+        [
+          5,
+          30
+        ]
+      ],
+      "resolver_backfill_slots": [
+        [
+          5,
+          25
+        ],
+        [
+          25,
+          45
+        ]
+      ],
+      "baseline_transit_minutes": 25,
+      "resolver_transit_minutes": 40,
+      "baseline_compute_ms": 0.019,
+      "resolver_compute_ms": 2864.892,
+      "transfer_quote_usd": 92
+    },
+    {
+      "case": "Same schedule fits both",
+      "eta_minutes": 45,
+      "repair_duration_minutes": 150,
+      "promised_completion_offset": 195,
+      "busy_intervals": [],
+      "ready_job_minutes": [
+        20,
+        20
+      ],
+      "baseline_completion_offset": 195,
+      "resolver_completion_offset": 195,
+      "baseline_backfill_slots": [
+        [
+          5,
+          25
+        ],
+        [
+          25,
+          45
+        ]
+      ],
+      "resolver_backfill_slots": [
+        [
+          5,
+          25
+        ],
+        [
+          25,
+          45
+        ]
+      ],
+      "baseline_transit_minutes": 40,
+      "resolver_transit_minutes": 40,
+      "baseline_compute_ms": 0.007,
+      "resolver_compute_ms": 2.473,
+      "transfer_quote_usd": 92
+    },
+    {
+      "case": "Existing commitment during wait",
+      "eta_minutes": 55,
+      "repair_duration_minutes": 100,
+      "promised_completion_offset": 155,
+      "busy_intervals": [
+        [
+          20,
+          35
+        ]
+      ],
+      "ready_job_minutes": [
+        22,
+        18,
+        15
+      ],
+      "baseline_completion_offset": 155,
+      "resolver_completion_offset": 155,
+      "baseline_backfill_slots": [
+        [
+          35,
+          53
+        ]
+      ],
+      "resolver_backfill_slots": [
+        [
+          5,
+          20
+        ],
+        [
+          35,
+          53
+        ]
+      ],
+      "baseline_transit_minutes": 18,
+      "resolver_transit_minutes": 33,
+      "baseline_compute_ms": 0.007,
+      "resolver_compute_ms": 3.461,
+      "transfer_quote_usd": 92
+    },
+    {
+      "case": "Protected deadline and occupied bay",
+      "eta_minutes": 60,
+      "repair_duration_minutes": 130,
+      "promised_completion_offset": 210,
+      "busy_intervals": [
+        [
+          35,
+          75
+        ]
+      ],
+      "ready_job_minutes": [
+        25,
+        15,
+        10
+      ],
+      "baseline_completion_offset": 205,
+      "resolver_completion_offset": 205,
+      "baseline_backfill_slots": [
+        [
+          5,
+          30
+        ]
+      ],
+      "resolver_backfill_slots": [
+        [
+          5,
+          30
+        ]
+      ],
+      "baseline_transit_minutes": 25,
+      "resolver_transit_minutes": 25,
+      "baseline_compute_ms": 0.007,
+      "resolver_compute_ms": 2.864,
+      "transfer_quote_usd": 92
+    },
+    {
+      "case": "No plan before the promise",
+      "eta_minutes": 75,
+      "repair_duration_minutes": 150,
+      "promised_completion_offset": 205,
+      "busy_intervals": [],
+      "ready_job_minutes": [
+        25,
+        20
+      ],
+      "baseline_completion_offset": null,
+      "resolver_completion_offset": null,
+      "baseline_backfill_slots": [],
+      "resolver_backfill_slots": [],
+      "baseline_transit_minutes": 0,
+      "resolver_transit_minutes": 0,
+      "baseline_compute_ms": 0.002,
+      "resolver_compute_ms": 0.024,
+      "transfer_quote_usd": 92
+    },
+    {
+      "case": "No ready jobs",
+      "eta_minutes": 30,
+      "repair_duration_minutes": 90,
+      "promised_completion_offset": 135,
+      "busy_intervals": [],
+      "ready_job_minutes": [],
+      "baseline_completion_offset": 120,
+      "resolver_completion_offset": 120,
+      "baseline_backfill_slots": [],
+      "resolver_backfill_slots": [],
+      "baseline_transit_minutes": 0,
+      "resolver_transit_minutes": 0,
+      "baseline_compute_ms": 0.003,
+      "resolver_compute_ms": 1.0,
+      "transfer_quote_usd": 92
+    },
+    {
+      "case": "Loose promise with longer backfill",
+      "eta_minutes": 45,
+      "repair_duration_minutes": 100,
+      "promised_completion_offset": 200,
+      "busy_intervals": [
+        [
+          145,
+          160
+        ]
+      ],
+      "ready_job_minutes": [
+        34,
+        24,
+        22
+      ],
+      "baseline_completion_offset": 145,
+      "resolver_completion_offset": 145,
+      "baseline_backfill_slots": [
+        [
+          5,
+          39
+        ]
+      ],
+      "resolver_backfill_slots": [
+        [
+          5,
+          39
+        ]
+      ],
+      "baseline_transit_minutes": 34,
+      "resolver_transit_minutes": 34,
+      "baseline_compute_ms": 0.007,
+      "resolver_compute_ms": 3.099,
+      "transfer_quote_usd": 92
+    }
+  ]
+}
