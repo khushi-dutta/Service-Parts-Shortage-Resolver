@@ -135,3 +135,47 @@ test("advisor role cannot approve >$75 transfers on the server", async ({ page }
   expect(resp.status()).toBe(403);
   await expect(page.getByText(/Service Manager role required/i).first()).toBeVisible();
 });
+
+test("judge additions: evidence panel, beat popcorn, live disruptions, phone companion QR sync, and CSV import", async ({ page, context }) => {
+  await resetBackend(page);
+  await signInUi(page, "MANAGER", MANAGER_PIN);
+
+  // 1. Solve Deadline recovery demo -> verify "Why this decision?" evidence panel
+  await page.getByRole("button", { name: /Deadline recovery demo/i }).click();
+  await expect(page.getByText(/WHY THIS DECISION\?/i)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/Misses Promise/i).first()).toBeVisible();
+
+  // 2. Beat Popcorn Challenge
+  await page.getByRole("button", { name: /Beat Popcorn Challenge/i }).click();
+  await page.getByRole("button", { name: /Compare vs Popcorn/i }).click();
+  await expect(page.getByText(/Result \(POPCORN\)/i)).toBeVisible({ timeout: 15_000 });
+
+  // 3. Live Disruption Controls (Tech Absent -> cascades; Store Stockout -> reroutes)
+  await resetBackend(page);
+  await page.reload();
+  await page.getByRole("button", { name: /Routine shortage/i }).click();
+  await expect(page.getByRole("button", { name: /Tech Absent/i })).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: /Tech Absent/i }).click();
+  await expect(page.getByText(/Primary technician absent/i).first()).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: /Store Stockout/i }).click();
+  await expect(page.getByText(/Live stockout/i).first()).toBeVisible({ timeout: 15_000 });
+
+  // 4. Customer Companion QR + Live Phone Page Sync
+  await page.getByRole("button", { name: /Customer Companion Preview/i }).click();
+  await expect(page.getByAltText(/QR code for RO #4821 phone companion/i)).toBeVisible({ timeout: 10_000 });
+  const phonePage = await context.newPage();
+  await phonePage.goto("/companion/RO%20%234821");
+  await expect(phonePage.getByText(/Popcorn Service Companion/i)).toBeVisible({ timeout: 10_000 });
+  await phonePage.getByRole("button", { name: /Confirm .* Pickup Window/i }).click();
+  await expect(phonePage.getByText(/Confirmed \(CONFIRM_ETA\)/i)).toBeVisible({ timeout: 10_000 });
+  await phonePage.close();
+  await page.reload();
+  await page.getByRole("button", { name: /Customer Companion Preview/i }).click();
+  await expect(page.getByText(/Phone Confirmed: CONFIRM_ETA/i)).toBeVisible({ timeout: 10_000 });
+
+  // 5. Custom Dealership CSV Import & Live Solve
+  await page.getByRole("button", { name: /Import Custom CSV/i }).click();
+  await page.getByRole("button", { name: /Load Sample Custom EV Dealership CSV/i }).click();
+  await page.getByRole("button", { name: /Validate & Solve CSV/i }).click();
+  await expect(page.getByText(/Solved RO #9101/i)).toBeVisible({ timeout: 15_000 });
+});

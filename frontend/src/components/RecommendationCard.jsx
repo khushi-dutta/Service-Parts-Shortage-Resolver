@@ -38,6 +38,7 @@ export function RecommendationCard({
   onCheckProviderStatus,
   onRetryReserve,
   onGoToDiagnostics,
+  onOpenCustomLab,
 }) {
   const [showAlternatives, setShowAlternatives] = useState(false);
 
@@ -207,6 +208,13 @@ export function RecommendationCard({
                   </li>
                 ))}
               </ul>
+              {onOpenCustomLab && (
+                <div style={{ marginTop: 8, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <button type="button" className="btn btn-sm" onClick={onOpenCustomLab}>
+                    Relax Promise / Constraints in Custom Lab
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>

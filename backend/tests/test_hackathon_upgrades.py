@@ -139,6 +139,53 @@ def test_five_judge_interactive_additions_end_to_end() -> None:
         assert imp.json()["resolution"]["outcome"] == "AUTONOMOUS_RECOVERED"
 
 
+def test_stress_invalid_csv_impossible_deadline_repeat_actions_and_reset() -> None:
+    rate_limiter.reset()
+    headers = {"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]}
+
+    with TestClient(app) as client:
+        client.post("/api/reset", headers=headers)
+
+        # 1. Invalid CSV returns clear 422 line-numbered guidance
+        bad_csv = client.post(
+            "/api/scenarios/import-csv",
+            json={"csv_text": "record_type,id,bay_id,vehicle,part_id,duration_minutes\nRO,RO-BAD,BAY-99,2024 Audi Q7,BC-902,5\n"},
+            headers=headers,
+        )
+        assert bad_csv.status_code == 422
+        assert "BAY-99" in bad_csv.json()["detail"]
+
+        # 2. Impossible deadline returns safe escalation with constructive options
+        impossible = client.post(
+            "/api/resolve",
+            json={"ro_id": "RO #4821", "scenario": "custom_shortage", "promised_completion_minutes": 60},
+            headers=headers,
+        )
+        assert impossible.status_code == 200
+        imp_body = impossible.json()
+        assert imp_body["outcome"] == "HUMAN_HANDOFF_PRESERVED"
+        assert len(imp_body["infeasibility_options"]) >= 1
+
+        # 3. Repeated approval and stale disruption clicks return explicit 409 rather than silent corruption
+        hold = client.post(
+            "/api/resolve",
+            json={"ro_id": "RO #4821", "scenario": "judge_case"},
+            headers=headers,
+        ).json()
+        lock_id = hold["lock_id"]
+        assert client.post(f"/api/locks/{lock_id}/approve", json={"expected_plan_version": 1}, headers=headers).status_code == 200
+        repeat_app = client.post(f"/api/locks/{lock_id}/approve", json={"expected_plan_version": 1}, headers=headers)
+        assert repeat_app.status_code == 409
+
+        # 4. Reset restores clean baseline (no confirmations, clean inventory, default ROs)
+        client.post("/api/companion/RO%20%234821/confirm", json={"action": "CONFIRM_ETA"})
+        rst = client.post("/api/reset", headers=headers)
+        assert rst.status_code == 200
+        dash = client.get("/api/dashboard", headers=headers).json()
+        assert dash["companion_confirmations"] == {}
+        assert dash["total_audit_runs"] == 0
+
+
 def test_vpic_includes_recall_metadata_for_seeded_vin(monkeypatch) -> None:
     monkeypatch.setattr("app.vpic_client.httpx.get", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("offline")))
     info = decode_vin_nhtsa("WP1AB2A56SLB44840")

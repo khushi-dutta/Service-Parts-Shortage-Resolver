@@ -450,6 +450,15 @@ export default function App() {
       });
       setResolution(null);
       setSelectedRo("RO #4821");
+      setCustomOpen(false);
+      setCopilotThreadId(createThreadId());
+      setCopilotMessages([
+        {
+          role: "bot",
+          text: "Optional Service Advisor Assistant ready. Ask 'Why this store?', 'What if the courier is late?', or 'Which promise is at risk?'.",
+          facts: ["Grounded in local database & CP-SAT solver"],
+        },
+      ]);
       await fetchDashboard();
       showToast("Simulation Reset", "Restored 3-store network & Bay 04 RO #4821 baseline.");
     } catch (err) {

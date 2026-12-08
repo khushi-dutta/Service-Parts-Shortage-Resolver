@@ -49,6 +49,7 @@ from .database import (
     utcnow,
 )
 from .db_locking import begin_atomic_tx, lock_inventory_row
+from .domain_fitment import clear_imported_fitments
 from .events import event_bus
 from .models import (
     AuthSessionRequest,
@@ -1380,6 +1381,7 @@ def reset_simulation(db: Session = Depends(get_db), _: str = Depends(_require_ma
         raise HTTPException(status_code=403, detail="Simulation reset is disabled in live mode.")
     seed_database(db, reset=True)
     _COMPANION_CONFIRMATIONS.clear()
+    clear_imported_fitments()
     event_bus.publish("SIMULATION_RESET", {"status": "reset"})
     return {"status": "reset", "message": "Dealership 3-store state reset to Bay 04 RO #4821 baseline."}
 

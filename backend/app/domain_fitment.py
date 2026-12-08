@@ -84,6 +84,11 @@ _VIN_SAFE_ALPHABET = "0123456789ABCDEFGHJKLMNPRSTUVWXYZ"
 _CUSTOM_IMPORTED_FITMENTS: Dict[str, set[str]] = {}
 
 
+def clear_imported_fitments() -> None:
+    """Clear any custom CSV-imported fitments on demo reset."""
+    _CUSTOM_IMPORTED_FITMENTS.clear()
+
+
 def register_imported_fitment(vehicle: str, part_id: str) -> None:
     """Register a custom CSV-imported vehicle/part pair for local demo solving."""
     vkey = (vehicle or "").strip().lower()

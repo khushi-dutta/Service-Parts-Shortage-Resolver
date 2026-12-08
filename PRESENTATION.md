@@ -1,42 +1,64 @@
 # Popcorn · Autonomous Parts & Bay Recovery Agent (Tek-Qubit 2026)
 
-**Positioning:**
-> *"Built for Tekion ARC & APC: when a missing part threatens a customer promise, Popcorn jointly optimizes sister-store and circular parts sourcing with OR-Tools CP-SAT bay schedules, enforces a persisted LangGraph manager gate above $75, updates the customer via a Proactive Service Companion, and prevents repeat stockouts via cross-store benchmarking."*
+**Opening Line (Lead With This):**
+> **"We find the missing part and rebuild the workshop schedule to protect the pickup promise."**
+
+**Why Joint Optimization Beats Choosing the Cheapest or Nearest Supplier:**
+- Ordinary parts sourcing ranks stores by price or distance *before* checking bay schedules. On our deadline recovery case (`RO #4821`, `13:45 PT` customer promise), Sister Store #2 (`$29`, `95m` ETA) looks `3.2x` cheaper on a parts quote—but `95m` transit + `120m` repair (`215m > 195m`) **breaks the `13:45 PT` pickup promise**.
+- Popcorn jointly evaluates every supplier inside **OR-Tools CP-SAT** (`NoOverlap` bay/tech intervals, certifications, lift types, movability, breaks, and backfill deadlines), proves why `$29` fails, selects Sister Store #3 (`$92`, `75m` ETA), packs `70m` of ready backfill (`RO #4833` + `DEMO-READY-3`), and finishes on time at `13:45 PT` (`$192.50` est. gross / `+$86.75` est. net capacity).
 
 ---
 
-## Cross-Theme Alignment (Theme 1 Core + Themes 2, 3 & 4)
+## Honest Boundaries & Verified Sources
 
-- **Theme 1 (Core — AI & Automation):** Joint Sister-Store Sourcing + OR-Tools CP-SAT Bay Scheduler (`1.3ms` median / `5.8ms` p95 across 60 held-out cases), persisted `LangGraph` `SqliteSaver` approval gate (`>$75`), 8-state lifecycle, delay-triggered replanning (`What changed? v1 -> v2`), Voice-First Shop Floor Assistant (Web Speech API), and NHTSA vPIC + Safety Recalls lookup.
-- **Theme 4 (Sustainability):** **Circular Parts Marketplace Rescue** (rescues zero-stock `HV-410` overnight backorders via Certified OEM Remanufactured network stock, saving `$115` & `18.5+ kg CO2e`) + **EV Parts Shuttle CO2e tracking** across supplier routes.
-- **Theme 3 (Customer Experience):** **Proactive Service Status Companion** (mobile preview with 4-stage live progress tracker + technician digital MPI inspection card + customer confirmation, aligned with Cox Automotive's 45–53% faster approval benchmark).
-- **Theme 2 (Data Analytics):** **Cross-Store Parts Fill-Rate & Stockout Benchmarking** powered by a 500-RO 30-day historical dataset calibrated to NADA throughput (`~16,252 ROs/yr/rooftop`), flagging Store #1 fill-rate outliers and recommending min-bin rebalancing.
-
----
-
-## Real Industry Benchmarks & Tekion Fit
-
-- **NADA Data (2024–2025):** `16,990` US franchised dealerships · `$164.6B` annual service & parts sales (`276M+` ROs) · fixed ops is `~13.2%` of sales but generates **`~50%` of total dealership gross profit**.
-- **Cox Automotive:** Dealer service visit share declined `33% -> 29%` due to capacity & turnaround friction; top rooftops maintain `90%+` bay utilization, `58%+` parts-service integration, and see `45–53%` faster approvals with digital MPI photos/videos.
-- **Tekion ARC / APC Ecosystem:** Tekion powers `3,000+` live rooftops on a unified cloud data model connecting Service ROs, Parts Inventory, and Accounting—making Popcorn a turnkey `$399/rooftop/mo` Tekion APC Marketplace add-on (`45x` modeled value-to-price vs `~$18K/mo` recoverable idle bay exposure).
+- **Synthetic Data (Explicitly Labeled):**
+  - `100`-case multi-policy benchmark (`40` dev + `60` held-out unseen, `evaluation/synthetic_summary.json`).
+  - `500`-RO 30-day multi-store historical dataset (`backend/app/benchmarking.py`) calibrated to NADA's `~16,252 ROs/yr/rooftop` throughput for cross-store benchmarking.
+- **Simulated Integrations (Explicitly Labeled):**
+  - Seeded SQLite store inventory, simulated reservations (`SIM-RES-*`) and HTTP local sandbox (`SBX-RES-*` via `backend/app/sandbox_provider.py`), simulated courier dispatch, unsent SMS/Companion drafts, and Tekion APC schema previews (`GET /api/apc/contracts`, `evaluation/tekion_integration_map.md`). **No live Tekion production credentials or OEM EPC connections are claimed.**
+- **Estimated Capacity Value (Not Realized Profit or ROI):**
+  - Values only proposed primary-bay backfill overlapping the transit wait at modeled labor rate minus transfer and staging estimates (`estimate_only: true`).
+- **Verified Industry & Engineering Sources:**
+  - **NADA Data (2024–2025):** `16,990` US franchised dealerships; `$164.6B` total service & parts sales across `276M+` ROs (`~16,252 ROs/yr` and `~$9.23M` per rooftop); fixed ops is `~13.2%` of sales and `~50%` of total dealership gross profit.
+  - **Cox Automotive Fixed Ops Study:** Dealership share of service visits fell `33% → 29%`; top performers achieve `90%+` bay utilization and `58%+` parts-service tech integration; digital MPI photos/videos speed customer approvals by `45–53%`.
+  - **Tekion ARC Public Footprint:** `3,000+` live dealership rooftops on a unified cloud data model (Service ROs, Parts Inventory, Accounting).
+  - **Sustainability Estimates (`backend/app/sustainability.py`):** Modeled engineering estimates comparing EPA light-duty commercial van baseline (`~0.41 kg CO₂e/mile`) vs EV shuttle (`0 kg` tailpipe) plus modeled remanufactured component embodied carbon savings.
 
 ---
 
 ## Slide-by-Slide Alignment (`Popcorn_Theme 1.pptx`)
 
-1. **Slide 1 — Popcorn for Tekion ARC & APC:** Joint sourcing, CP-SAT scheduling, persisted HITL approval, Circular rescue & Customer Companion (`1.3ms / 5.8ms` solver, `~0.30s / 0.48s` API).
-2. **Slide 2 — Industry-Backed Fixed-Ops Economics:** NADA `$164.6B` / `~50%` gross profit + Cox `33% -> 29%` service share leak + 20-bay `$19.8K–$31.7K/mo` idle exposure model.
-3. **Slide 3 — Architecture:** `OR-Tools CP-SAT` + `LangGraph SqliteSaver` 8-state gate + SHA-256 audit chain + Tekion APC Contracts (`GET /api/apc/contracts`) + Circular/EV sustainability layer.
-4. **Slide 4 — Live Recovery Scenario (`RO #4821`):** Routine (`+$78.25` est. net) vs. Deadline (`judge_case`, `13:45 PT` promise: rejects `$29` Store #2 95m ETA, picks `$92` Store #3 75m ETA, packs `70m` backfill -> `$192.50` gross / `+$86.75` est. net + EV shuttle CO2e avoided).
-5. **Slide 5 — Guardrails, Delay Replanning & Circular Fallback:** `>$75` Manager Gate, `What changed? (v1 -> v2)` diff, `RECONCILE` idempotent status lookup, and Theme 4 Circular Reman rescue when new OEM stock is `0`.
-6. **Slide 6 — Benchmark Evidence, Tekion GTM & Scale:** `+$311` vs `-$17` LJF (`60` held-out cases), `500-RO` cross-store benchmarking, `10`-thread lock contention (`1` winner, `9` blocked), and `$399/mo` GTM across `3,000+` Tekion ARC rooftops.
+1. **Slide 1 — Opening:** *"We find the missing part and rebuild the workshop schedule to protect the pickup promise."* (`1.3ms / 5.8ms` solver, `~0.30s / 0.48s` API).
+2. **Slide 2 — Problem & Economics:** NADA `~50%` gross profit + Cox `33% → 29%` service share loss + 20-bay `$19.8K–$31.7K/mo` idle bay exposure model.
+3. **Slide 3 — Architecture:** `OR-Tools CP-SAT` + `LangGraph SqliteSaver` 8-state gate + SHA-256 audit chain + Circular/EV CO₂e + Phone Companion + Tekion APC Contracts.
+4. **Slide 4 — Live Scenario (`RO #4821`):** Routine (`+$78.25` est. net) vs Deadline (`13:45 PT` promise: rejects `$29` Store #2, picks `$92` Store #3 -> `$192.50` gross / `+$86.75` est. net).
+5. **Slide 5 — Guardrails & Recovery:** `>$75` Manager Gate, live disruptions (`+25m` delay, `Tech Absent`, `Store Stockout`) with `What changed? (v1 → v2)`, `RECONCILE` idempotent lookup, and safe exception paths.
+6. **Slide 6 — Evidence, Tekion Fit & GTM:** `+$311` vs `-$17` LJF (`60` held-out cases), `500-RO` benchmarking, `10`-thread lock test, `3,000+` Tekion ARC rooftops, and `$399/rooftop/mo` APC add-on model.
 
 ---
 
 ## 3-Minute Live Demo Script
 
-- **0:00–0:35 (Problem & Tekion ARC Fit):** Click **Launch Judge Demo** (instant Manager sign-in). Point out the **Tekion ARC Event** banner (`RO #4821` stalled on `Bay 04` waiting on `BC-902`, `$412` idle exposure) and click **Tekion APC Contracts** to show the exact APC webhook/reservation JSON schemas.
-- **0:35–1:25 (Joint Optimization + "Why This Decision?" + Beat Popcorn):** Click **Deadline recovery demo** (`judge_case`). Point to the **"Why This Decision?"** solver evidence panel (`Store #2 misses 13:45 PT` vs `Store #3 holds 13:45 PT`, `+$86.75` est. net + EV Shuttle CO₂e), and optionally open **Beat Popcorn Challenge** to let a judge test their own supplier/bay/tech pick head-to-head against CP-SAT.
-- **1:25–2:05 (RBAC Gate + Live Disruption Controls):** Use the topbar **Role: MANAGER → ADVISOR** toggle to show the server-enforced `>$75` Manager Gate, switch back to **MANAGER**, click **Approve dispatch ($92)**, then inject **+25m delay**, **Tech Absent**, or **Store Stockout** via the Live Disruption Controls to show **`What changed? (v1 → v2)`**.
-- **2:05–2:35 (Phone QR Companion + Circular Rescue):** Open **Customer Companion Preview** and scan the live **QR code** on an actual phone (`/companion/RO%20%234821`)—advancing courier steps updates the phone live, and tapping Confirm on the phone updates the desk. Then switch to **`RO #4840` + `No sister store stock` (`HV-410`)** and click **Rescue Same-Day via Circular Reman** (`-$115` customer cost, `-18.5+ kg CO₂e`).
-- **2:35–3:00 (Custom CSV Import + Benchmarking & Scale):** Open **Import Custom CSV** to prove Popcorn validates and solves arbitrary dealership CSVs live, then flash **Diagnostics** (`500-RO Cross-Store Benchmarking`) and **Capacity Model** (NADA/Cox/Tekion `$399/mo` SaaS economics).
+- **0:00–0:35 (Hook + Tekion ARC Fit):** State *"We find the missing part and rebuild the workshop schedule to protect the pickup promise."* Click **Launch Judge Demo**, point to the **Tekion ARC Event** banner (`RO #4821` stalled on `Bay 04`), and click **Tekion APC Contracts**.
+- **0:35–1:25 (Joint Optimization + Evidence + Beat Popcorn):** Click **Deadline recovery demo** (`judge_case`). Show the **"Why This Decision?"** evidence panel (`Store #2 misses 13:45 PT` vs `Store #3 holds 13:45 PT`, `+$86.75` est. net + EV Shuttle CO₂e), and open **Beat Popcorn Challenge** to compare a judge's manual pick against CP-SAT.
+- **1:25–2:05 (RBAC Gate + Live Disruptions):** Toggle **Role: MANAGER → ADVISOR** to show the server-enforced `>$75` block, switch back to **MANAGER**, click **Approve dispatch ($92)**, then trigger **+25m delay**, **Tech Absent**, or **Store Stockout** to show **`What changed? (v1 → v2)`**.
+- **2:05–2:35 (Phone QR Companion + Circular Rescue):** Open **Customer Companion Preview** and scan the **QR code** on a phone (`/companion/RO%20%234821`)—advancing courier steps updates the phone live, and tapping Confirm on the phone updates the desk. Switch to **`RO #4840` + `No sister store stock` (`HV-410`)** and click **Rescue Same-Day via Circular Reman**.
+- **2:35–3:00 (CSV Import + Benchmarking & Scale):** Open **Import Custom CSV** to validate and solve custom dealership data live, then flash **Diagnostics** (`500-RO Cross-Store Benchmarking`) and **Capacity Model**.
+
+---
+
+## Judge Q&A Preparation
+
+1. **Why use a constraint solver, and where does the LLM help?**
+   - **OR-Tools CP-SAT** handles deterministic, auditable feasibility (`NoOverlap` intervals, technician certifications, lift types, breaks, deadlines, and SLA locks) in `1.3ms` median without hallucinating schedules.
+   - **The LLM / Grounded Assistant** (`copilot_llm.py` / `copilot_grounded.py`) sits *above* the solver and database as an advisor interface: answering *"Why this supplier?"*, *"What if the courier is late?"*, or translating voice/natural language like *"Tech M. Vance called in sick at 1 PM—re-solve Bay 04 with R. Patel"* into structured parameters for `trigger_cp_sat_reschedule(...)`.
+2. **What happens when no feasible plan exists?**
+   - Popcorn **never auto-commits an invalid schedule**. It routes to `_node_fallback_agent` (`HUMAN_HANDOFF_PRESERVED`), preserves the existing shop schedule, keeps any uncertain reservation locked safely, and presents **constructive recovery options** (`Extend customer promise`, `Reassign lift/certification`, or **Theme 4 Circular Reman Rescue** when new sister stock is `0`).
+3. **How do you prevent duplicate reservations?**
+   - Transactional database row locking (`BEGIN IMMEDIATE` in SQLite / `FOR UPDATE SKIP LOCKED` in PostgreSQL via `db_locking.py`) with a `10`-minute TTL `InventoryLock`, paired with stable `operation_id` / `Idempotency-Key` headers in `arc_client.py` & `sandbox_provider.py`. Ambiguous timeouts transition to `RECONCILE` and verify provider status before any retry.
+4. **What requires manager approval?**
+   - Any inter-store transfer quote above **`$75`** (`PENDING_MANAGER_APPROVAL` via LangGraph `SqliteSaver` `interrupt()`) AND any post-approval disruption replan (`What changed? v1 → v2`) where supplier, jobs, promise, or transfer cost shifts materially (`>$10` delta). Enforced server-side via JWT (`role == "MANAGER"`).
+5. **What is actually integrated with Tekion?**
+   - Today, Popcorn runs against a seeded SQLite DMS model and an authentic HTTP Local Provider Simulator (`sandbox_provider.py` with OAuth2/Idempotency-Key patterns) plus documented Tekion APC/ARC JSON contracts (`GET /api/apc/contracts`, `evaluation/tekion_integration_map.md`). **No live Tekion production credentials or endpoints are connected yet**; connecting them requires only Tekion APC partner sandbox credentials via `ARC_API_BASE_URL`.
+6. **What would a real dealership pilot measure?**
+   - Per [dealership-study.md](file:///c:/Users/khush/Downloads/G/Popcorn/evaluation/dealership-study.md), a 30-day single-store + 3-rooftop pilot would measure: (a) **bay idle minutes recovered** vs baseline wait-and-resume, (b) **same-day customer promise attainment (%)**, (c) **inbound advisor status-check calls deflected** via Phone Companion, (d) **advisor task completion time & override rate**, and (e) **realized net labor & parts margin** net of actual courier spend.

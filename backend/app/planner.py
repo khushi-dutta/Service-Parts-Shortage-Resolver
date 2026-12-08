@@ -98,6 +98,8 @@ def _build_decision_evidence(
             )
 
     if selected_plan:
+        net_val = float(selected_plan["net_capacity_value_usd"])
+        net_str = f"+${net_val:.2f}" if net_val >= 0 else f"-${abs(net_val):.2f}"
         evidence.append(
             {
                 "category": "SELECTED_PLAN",
@@ -106,7 +108,7 @@ def _build_decision_evidence(
                 "statement": (
                     f"Meets {promised_clock} PT promise (finishes {selected_plan['projected_completion_clock']} PT), "
                     f"packs {selected_plan['backfill_minutes']}m backfill ({selected_plan['backfill_jobs_count']} job(s)), "
-                    f"est. net +${selected_plan['net_capacity_value_usd']:.2f} ({selected_plan['courier_mode']}, -{selected_plan['total_co2_saved_kg']} kg CO₂e)."
+                    f"est. net {net_str} ({selected_plan['courier_mode']}, -{selected_plan['total_co2_saved_kg']} kg CO₂e)."
                 ),
             }
         )

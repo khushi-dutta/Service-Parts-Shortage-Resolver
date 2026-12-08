@@ -117,7 +117,38 @@ def run_beat_popcorn_challenge(
         )
 
     primary_bay = db.query(ServiceBay).filter(ServiceBay.id == ro.bay_id, ServiceBay.tenant_id == tenant_id).first()
-    required_lift = primary_bay.lift_type if primary_bay else None
+    required_lift = primary_bay.lift_type if primary_bay else bay.lift_type
+    stalled_ro.required_lift_type = required_lift
+
+    bays_by_id = {
+        b.id: b for b in db.query(ServiceBay).filter(ServiceBay.tenant_id == tenant_id).all()
+    }
+    commitments = (
+        db.query(RepairOrder)
+        .filter(
+            RepairOrder.tenant_id == tenant_id,
+            RepairOrder.id != ro.id,
+            RepairOrder.status.in_(["SCHEDULED", "RUNNING", "STALLED", "PARKED"]),
+        )
+        .all()
+    )
+
+    def _busy_for(target_bay: ServiceBay) -> List[tuple[int, int]]:
+        ivs: List[tuple[int, int]] = []
+        for order in commitments:
+            booked = bays_by_id.get(order.bay_id)
+            if order.bay_id == target_bay.id or (booked and booked.assigned_tech_id == target_bay.assigned_tech_id):
+                try:
+                    s_clk, e_clk = order.scheduled_window.replace("–", "-").split("-")
+                    def _off(clk: str) -> int:
+                        h, m = map(int, clk.strip().split(":"))
+                        return h * 60 + m - 630
+                    lo, hi = max(0, _off(s_clk)), min(390, _off(e_clk))
+                    if lo < hi:
+                        ivs.append((lo, hi))
+                except ValueError:
+                    ivs.append((0, 390))
+        return ivs
     if required_lift and bay.lift_type.lower() != required_lift.lower():
         failure_reasons.append(
             f"{bay.label} has {bay.lift_type}, incompatible with {ro.id} ({required_lift})."
@@ -126,6 +157,7 @@ def run_beat_popcorn_challenge(
     judge_eta = int(judge_opt["eta_minutes"]) if judge_opt else 95
     judge_fee = float(judge_opt["courier_fee"]) if judge_opt else 0.0
     judge_fleet = compute_courier_sustainability(judge_store_id, float(judge_opt.get("distance_miles", 0.0)) if judge_opt else 0.0)
+    judge_busy = [*_busy_for(bay), *(unavailable if bay.id == ro.bay_id else [])]
 
     judge_solver = None
     if not failure_reasons:
@@ -137,9 +169,11 @@ def run_beat_popcorn_challenge(
             bay_lift_type=bay.lift_type,
             part_eta_minutes=judge_eta,
             courier_cost_usd=judge_fee,
-            unavailable_intervals=unavailable if bay.id == ro.bay_id else [],
+            unavailable_intervals=judge_busy,
             promised_completion_minutes=promised_minutes,
             primary_bay_id=bay.id,
+            movement_minutes=5,
+            eta_uncertainty_minutes=15,
         )
         if not judge_solver.feasible:
             failure_reasons.append(judge_solver.reason)
@@ -157,7 +191,7 @@ def run_beat_popcorn_challenge(
     )
     prim_certs = [c.strip() for c in prim_tech.certifications.split(",")] if prim_tech else tech_certs
     spillovers = []
-    for sb in db.query(ServiceBay).filter(ServiceBay.tenant_id == tenant_id, ServiceBay.id != ro.bay_id).all():
+    for sb in db.query(ServiceBay).filter(ServiceBay.tenant_id == tenant_id, ServiceBay.id != ro.bay_id, ServiceBay.status == "ACTIVE").all():
         st = db.query(Technician).filter(Technician.id == sb.assigned_tech_id).first() if sb.assigned_tech_id else None
         if st:
             spillovers.append(
@@ -166,7 +200,8 @@ def run_beat_popcorn_challenge(
                     bay_label=sb.label,
                     tech_name=st.name,
                     tech_certs=[c.strip() for c in st.certifications.split(",") if c.strip()],
-                    slack_minutes=390 if sb.status == "ACTIVE" else 90,
+                    slack_minutes=390,
+                    unavailable_intervals=_busy_for(sb),
                     lift_type=sb.lift_type,
                 )
             )
@@ -182,8 +217,10 @@ def run_beat_popcorn_challenge(
         bay_lift_type=primary_bay.lift_type if primary_bay else bay.lift_type,
         spillover_bays=spillovers,
         primary_bay_id=ro.bay_id,
-        unavailable_intervals=unavailable,
+        unavailable_intervals=[*(_busy_for(primary_bay) if primary_bay else []), *unavailable],
         promised_completion_minutes=promised_minutes,
+        movement_minutes=5,
+        eta_uncertainty_minutes=15,
     )
 
     pop_solver = joint.selected_solver

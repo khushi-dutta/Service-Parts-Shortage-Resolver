@@ -108,6 +108,10 @@ def validate_and_import_dealership_csv(
             vehicle = (row.get("vehicle") or "").strip()
             part_id = (row.get("part_id") or "").strip().upper()
             cert = (row.get("required_cert") or "BRAKES").strip().upper()
+            valid_bays = {f"BAY-{n:02d}" for n in range(1, 21)}
+            if bay_id not in valid_bays:
+                errors.append(f"Line {line_no} (RO): bay_id '{bay_id}' is invalid (expected BAY-01 through BAY-20).")
+                continue
             if not vehicle or not part_id:
                 errors.append(f"Line {line_no} (RO): vehicle and part_id are required.")
                 continue

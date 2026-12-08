@@ -192,6 +192,7 @@ export function ConsoleView({
         onCheckProviderStatus={onCheckProviderStatus}
         onRetryReserve={onRetryReserve}
         onGoToDiagnostics={onGoToDiagnostics}
+        onOpenCustomLab={() => setCustomOpen(true)}
       />
 
       {/* Before-and-After Timeline + Fulfillment & Customer Update */}
