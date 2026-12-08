@@ -1,11 +1,11 @@
 <!-- HEADER -->
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=rect&height=240&color=0:0B0F14,55:1E293B,100:065F46&text=Popcorn%20%C2%B7%20Parts%20%26%20Bay%20Resolver&fontSize=58&fontColor=ffffff&animation=fadeIn&fontAlignY=48&desc=Theme%201%3A%20AI%20%26%20Automation%20%C2%B7%20Autonomous%20Service%20Parts%20Shortage%20Resolver%20for%20Tekion%20ARC&descAlignY=74&descSize=16" width="100%"/>
+<img src="assets/header_banner.png" alt="Popcorn · Autonomous Service Parts Shortage Resolver" width="100%"/>
 
 <br/>
 
-![Tek-Qubit 2026](https://img.shields.io/badge/Tek--Qubit_2026-Theme_1_AI_%26_Automation-00B386?style=for-the-badge)
+![Theme 1 AI & Automation](https://img.shields.io/badge/Theme_1-AI_%26_Automation-00B386?style=for-the-badge)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Orchestration-009688?style=for-the-badge&logo=fastapi&logoColor=white)
 ![OR-Tools](https://img.shields.io/badge/Solver-OR--Tools_CP--SAT-0F172A?style=for-the-badge)
@@ -84,14 +84,41 @@ Evaluated across `100` reproducibly generated flexible-bay scenarios (`40` dev +
 
 ---
 
+## Dashboard & Key Views
+
+<table>
+<tr>
+<td width="50%" align="center">
+  <img src="assets/screenshots/dashboard_console.png" alt="Recovery Workspace & Gantt Schedule Impact" width="100%"/><br/>
+  <sub><b>Recovery Workspace</b> — Joint CP-SAT recommendation, live Gantt impact (<code>+$86.75</code> est. net), customer draft & disruption controls</sub>
+</td>
+<td width="50%" align="center">
+  <img src="assets/screenshots/dashboard_floor.png" alt="Shop Floor & 3-Store Inventory Matrix" width="100%"/><br/>
+  <sub><b>Shop Floor & Stock</b> — 20-bay utilization donut, live vs. atomic-locked units & 3-store network inventory matrix</sub>
+</td>
+</tr>
+<tr>
+<td width="50%" align="center">
+  <img src="assets/screenshots/dashboard_economics.png" alt="Capacity Model & Monthly Fixed-Ops Impact" width="100%"/><br/>
+  <sub><b>Capacity Model</b> — 12-month recoverable capacity projection & interactive 20-bay fixed-ops ROI sliders</sub>
+</td>
+<td width="50%" align="center">
+  <img src="assets/screenshots/dashboard_diagnostics.png" alt="Diagnostics & 500-RO Cross-Store Benchmarking" width="100%"/><br/>
+  <sub><b>Diagnostics & Benchmarking</b> — Decision explainability, 500-RO cross-store fill-rate outlier detection & audit trail</sub>
+</td>
+</tr>
+</table>
+
+---
+
 ## System Architecture
 
 ```mermaid
 flowchart LR
-    classDef input fill:#1e293b,stroke:#64748b,stroke-width:1.5px,color:#f8fafc
-    classDef core fill:#0f172a,stroke:#38bdf8,stroke-width:1.5px,color:#f8fafc
-    classDef gate fill:#2e1a12,stroke:#f59e0b,stroke-width:1.5px,color:#fef3c7
-    classDef out fill:#064e3b,stroke:#10b981,stroke-width:1.5px,color:#ecfdf5
+    classDef input fill:#FFFFFF,stroke:#CBD5E1,stroke-width:1.5px,color:#0F172A
+    classDef core fill:#ECFDF5,stroke:#00B386,stroke-width:1.5px,color:#065F46
+    classDef gate fill:#FFFBEB,stroke:#F59E0B,stroke-width:1.5px,color:#92400E
+    classDef out fill:#EFF6FF,stroke:#3B82F6,stroke-width:1.5px,color:#1E40AF
 
     subgraph CHANNELS["1. Client & Customer Channels"]
         direction TB
@@ -126,6 +153,25 @@ flowchart LR
     HITL -->|Approved| DB
     DOM --> DB
     HITL --> SBX
+```
+
+## Data Pipeline & End-to-End Data Flow
+
+```mermaid
+flowchart LR
+    classDef stage fill:#FFFFFF,stroke:#CBD5E1,stroke-width:1.5px,color:#0F172A
+    classDef solver fill:#ECFDF5,stroke:#00B386,stroke-width:1.5px,color:#065F46
+    classDef gate fill:#FFFBEB,stroke:#F59E0B,stroke-width:1.5px,color:#92400E
+    classDef audit fill:#EFF6FF,stroke:#3B82F6,stroke-width:1.5px,color:#1E40AF
+
+    S1["1. Ingestion & VIN\nseed.py · csv_importer.py\nNHTSA vPIC + Recalls"]:::stage
+    S2["2. Live Stock & ESG\narc_client.py · sustainability.py\nlive - reserved · EV CO2e · Reman"]:::stage
+    S3["3. Joint CP-SAT Solve\nplanner.py · solver.py\n2.35ms · 3 Plans · Why Evidence"]:::solver
+    S4["4. Lock & HITL Gate\ndb_locking.py · workflow.py\n10m TTL · SqliteSaver (>$75)"]:::gate
+    S5["5. Disruptions & SSE\n/disrupt · /replan · qr_svg.py\nv1->v2 Diffs · Phone Companion"]:::solver
+    S6["6. Audit & Analytics\nsecurity.py · benchmarking.py\nSHA-256 Chain · 500-RO Stats"]:::audit
+
+    S1 --> S2 --> S3 --> S4 --> S5 --> S6
 ```
 
 ---
@@ -235,9 +281,10 @@ Popcorn/
 │   └── src/components/                   # ConsoleView, RecommendationCard, FulfillmentPanel,
 │                                         # BeatPopcornChallenge, PhoneCompanionView, NhtsaEvidence, etc.
 ├── assets/
-│   └── pipeline_preview.gif              # Animated 4-step recovery & CP-SAT pipeline preview
+│   └── pipeline_preview.gif              # Animated 4-step recovery & CP-SAT pipeline preview (light theme)
+├── assets/screenshots/                   # Live Playwright-captured dashboard screenshots
 ├── shared/scenarios.json                 # Canonical scenario catalog
-├── Popcorn_Theme 1.pptx / .pdf           # 7-slide Tek-Qubit 2026 pitch deck
+├── Popcorn_Theme 1.pptx / .pdf           # 7-slide pitch deck
 └── PRESENTATION.md                       # Narrative, 3-min demo script & Judge Q&A
 ```
 
@@ -245,7 +292,7 @@ Popcorn/
 
 <div align="center">
 
-### Team Popcorn · Autonomous Service Parts Shortage Resolver (Tek-Qubit 2026)
+### Team Popcorn · Autonomous Service Parts Shortage Resolver
 
 *"Missing Part Detected. Joint CP-SAT Schedule Rebuilt. Pickup Promise Protected."*
 

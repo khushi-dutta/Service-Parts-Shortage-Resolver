@@ -28,13 +28,13 @@
 
 ## Slide-by-Slide Alignment (`Popcorn_Theme 1.pptx`)
 
-1. **Slide 1 — Opening:** *"We find the missing part and rebuild the workshop schedule to protect the pickup promise."* (`1.3ms / 5.8ms` solver, `~0.30s / 0.48s` API).
+1. **Slide 1 — Opening:** *"We find the missing part and rebuild the workshop schedule to protect the pickup promise."* (`2.35ms / 12.20ms` solver, `0.42s / 0.62s` API, `45m–75m` physical transfer ETA).
 2. **Slide 2 — Problem & Economics:** NADA `~50%` gross profit + Cox `33% → 29%` service share loss + 20-bay `$19.8K–$31.7K/mo` idle bay exposure model.
-3. **Slide 3 — Architecture:** `OR-Tools CP-SAT` + `LangGraph SqliteSaver` 8-state gate + SHA-256 audit chain + Circular/EV CO₂e + Phone Companion + Tekion APC Contracts.
-4. **Slide 4 — Live Scenario (`RO #4821`):** Routine (`+$78.25` est. net) vs Deadline (`13:45 PT` promise: rejects `$29` Store #2, picks `$92` Store #3 -> `$192.50` gross / `+$86.75` est. net).
-5. **Slide 5 — Guardrails & Recovery:** `>$75` Manager Gate, live disruptions (`+25m` delay, `Tech Absent`, `Store Stockout`) with `What changed? (v1 → v2)`, `RECONCILE` idempotent lookup, and safe exception paths.
+3. **Slide 3 — Architecture:** `OR-Tools CP-SAT` + `LangGraph SqliteSaver` + `10m` TTL atomic locks + Theme 1 Ops Suite (Appointment/Dispatch, Document OCR, Voice Lot Walk) + Circular/EV CO₂e + QR Companion + Tekion APC.
+4. **Slide 4 — Live Scenario (`RO #4821`):** Routine (`$18 / 45m`, `+$78.25` est. net) vs Deadline (`13:45 PT` promise: rejects `$29` Store #2 at `95m` ETA, picks `$92` Store #3 at `75m` ETA + `#4833` & `DEMO-READY-3` -> `$192.50` gross / `+$86.75` est. net).
+5. **Slide 5 — Guardrails & Recovery:** `>$75` Manager Gate, live disruptions (`+25m` delay, `Tech Absent`, `Store Stockout`) with `What changed? (v1 → v2)`, `RECONCILE` idempotent lookup, Beat Popcorn, CSV Lab, Ops Suite, and QR SSE Companion.
 6. **Slide 6 — Evidence & Provenance (`05`):** Tekion Stevens Creek VW context + explicit evidence boundary + NHTSA VIN identity/recall provenance, model-level campaign scope, and fallback guardrail.
-7. **Slide 7 — Business Impact, Tekion Fit & GTM (`06`):** `+$311` vs `-$17` LJF (`60` held-out cases), `500-RO` benchmarking, `10`-thread lock test, `3,000+` Tekion ARC rooftops, and `$399/rooftop/mo` APC add-on model.
+7. **Slide 7 — Business Impact, Tekion Fit & GTM (`06`):** `+$311` vs `-$17` LJF (`60` held-out cases), `12.20ms / 111.42ms` p95 (`60` cases / `100`-bay), `500-RO` benchmarking, `10`-thread lock test, `3,000+` Tekion ARC rooftops, and `$399/rooftop/mo` APC add-on model.
 
 ---
 
@@ -44,7 +44,7 @@
 - **0:35–1:25 (Joint Optimization + Evidence + Beat Popcorn):** Click **Deadline recovery demo** (`judge_case`). Show the **"Why This Decision?"** evidence panel (`Store #2 misses 13:45 PT` vs `Store #3 holds 13:45 PT`, `+$86.75` est. net + EV Shuttle CO₂e), and open **Beat Popcorn Challenge** to compare a judge's manual pick against CP-SAT.
 - **1:25–2:05 (RBAC Gate + Live Disruptions):** Toggle **Role: MANAGER → ADVISOR** to show the server-enforced `>$75` block, switch back to **MANAGER**, click **Approve dispatch ($92)**, then trigger **+25m delay**, **Tech Absent**, or **Store Stockout** to show **`What changed? (v1 → v2)`**.
 - **2:05–2:35 (Phone QR Companion + Circular Rescue):** Open **Customer Companion Preview** and scan the **QR code** on a phone (`/companion/RO%20%234821`)—advancing courier steps updates the phone live, and tapping Confirm on the phone updates the desk. Switch to **`RO #4840` + `No sister store stock` (`HV-410`)** and click **Rescue Same-Day via Circular Reman**.
-- **2:35–3:00 (CSV Import + Benchmarking & Scale):** Open **Import Custom CSV** to validate and solve custom dealership data live, then flash **Diagnostics** (`500-RO Cross-Store Benchmarking`) and **Capacity Model**.
+- **2:35–3:00 (CSV Import, Ops Suite & Benchmarking):** Open **Import Custom CSV** to validate and solve custom dealership data live, highlight **Operations Desk** (Appointment/Dispatch, Document OCR, Voice Lot Walk), then flash **Diagnostics** (`500-RO Cross-Store Benchmarking`) and **Capacity Model**.
 
 ---
 
