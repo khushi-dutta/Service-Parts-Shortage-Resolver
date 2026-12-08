@@ -54,7 +54,7 @@ When a required part is missing mid-repair, **a single stockout stalls the servi
 
 Ordinary parts sourcing ranks suppliers by price or distance *before* checking the workshop schedule. On our deadline recovery case (`RO #4821`, `13:45 PT` customer promise), Sister Store #2 (`$29`, `95m` ETA) looks `3.2x` cheaper on a parts quote—but `95m` transit + `120m` repair (`215m > 195m`) **breaks the `13:45 PT` pickup promise.**
 
-**Popcorn** solves four operational failure modes in one deterministic, auditable loop designed for **Tekion Automotive Retail Cloud (ARC) & APC**:
+**Popcorn** solves four operational failure modes in one deterministic, auditable loop for **automotive dealership service & parts operations**:
 
 - **Joint Sourcing + CP-SAT Rescheduling**: Evaluates every sister store and certified remanufactured hub *inside* **OR-Tools CP-SAT** (`NoOverlap` bay/tech intervals, lift compatibility, certifications, breaks, movability, and deadlines), proving why `$29` fails and selecting Store #3 (`$92`, `75m` ETA) + `70m` ready backfill (`#4833` + `DEMO-READY-3`) to finish on time at `13:45 PT` (`+$86.75` est. net capacity).
 - **Atomic Locking & Persisted HITL Gate**: Enforces transactional row locks (`BEGIN IMMEDIATE` / `FOR UPDATE SKIP LOCKED`, `10m` TTL) and pauses transfers `>$75` in **LangGraph `SqliteSaver`** until a server-verified `MANAGER` approves.
@@ -191,14 +191,14 @@ flowchart LR
 </details>
 
 <details>
-<summary><strong>Core & Cross-Theme Hackathon Capabilities</strong></summary>
+<summary><strong>Capabilities</strong></summary>
 
-- **Theme 1 · Service Parts Shortage Resolver (`planner.py`, `RecommendationCard.jsx`, `DecisionInspector.jsx`):** Joint CP-SAT recovery with transparent supplier rejection evidence and 4-column schedule impact.
-- **Theme 1 · Operations Suite Desks (`operations.py`, `OperationsDesk.jsx`, `AppointmentDesk.jsx`, `DocumentDesk.jsx`, `LotWalkDesk.jsx`):** Extends the fixed-ops command desk with Autonomous Appointment & Dispatch, Smart Document Extraction validation, and Voice-First Lot Walk workflows.
+- **Service Parts Shortage Resolver (`planner.py`, `RecommendationCard.jsx`, `DecisionInspector.jsx`):** Joint CP-SAT recovery with transparent supplier rejection evidence and 4-column schedule impact.
+- **Operations Suite Desks (`operations.py`, `OperationsDesk.jsx`, `AppointmentDesk.jsx`, `DocumentDesk.jsx`, `LotWalkDesk.jsx`):** Extends the fixed-ops command desk with Autonomous Appointment & Dispatch, Smart Document Extraction validation, and Voice-First Lot Walk workflows.
 - **“Beat Popcorn” Judge Challenge (`challenge.py`, `BeatPopcornChallenge.jsx`):** Judges pick their own **Supplier**, **Bay**, and **Technician**; Popcorn runs identical CP-SAT constraints and compares feasibility, completion clock, idle recovery, and net capacity side-by-side.
-- **Theme 3 · Scannable Phone Customer Companion (`qr_svg.py`, `PhoneCompanionView.jsx`):** Pure-Python ISO-18004 SVG QR code (LAN-IP aware) opening `/companion/:roId` with live 4-stage tracker, digital MPI, and interactive customer confirmations synced via SSE.
-- **Theme 4 · Circular Parts & EV Sustainability (`sustainability.py`):** Rescues `RO #4840` (`HV-410`, `0` sister stock) via **Certified OEM Remanufactured** stock (`-$115` customer savings, `23.69 kg CO₂e` avoided) and tracks EV shuttle emissions.
-- **Theme 2 · 500-RO Benchmarking & Economics (`benchmarking.py`, `DiagnosticsView.jsx`, `EconomicsView.jsx`):** Grounded in NADA Data 2024–2025 (`16,990` dealers, `$164.6B` service & parts, `~50%` gross profit), Cox Automotive (`33% → 29%` service share, `45–53%` faster digital MPI approvals), and Tekion ARC (`3,000+` rooftops).
+- **Scannable Phone Customer Companion (`qr_svg.py`, `PhoneCompanionView.jsx`):** Pure-Python ISO-18004 SVG QR code (LAN-IP aware) opening `/companion/:roId` with live 4-stage tracker, digital MPI, and interactive customer confirmations synced via SSE.
+- **Circular Parts & EV Sustainability (`sustainability.py`):** Rescues `RO #4840` (`HV-410`, `0` sister stock) via **Certified OEM Remanufactured** stock (`-$115` customer savings, `23.69 kg CO₂e` avoided) and tracks EV shuttle emissions.
+- **500-RO Benchmarking & Economics (`benchmarking.py`, `DiagnosticsView.jsx`, `EconomicsView.jsx`):** Grounded in NADA Data 2024–2025 (`16,990` dealers, `$164.6B` service & parts, `~50%` gross profit) and Cox Automotive (`33% → 29%` service share, `45–53%` faster digital MPI approvals).
 - **Voice-First Grounded AI Assistant (`copilot_llm.py`, `copilot_grounded.py`, `CopilotDrawer.jsx`):** Web Speech API voice input + deterministic SQLite/CP-SAT Q&A + optional Gemini/OpenAI/Anthropic tool calling.
 
 </details>
@@ -209,7 +209,7 @@ flowchart LR
 Every screen and API response labels the active integration mode:
 - **Simulated Local Data (default):** Seeded SQLite inventory, simulated catalog fitment (`Demo catalog match — not OEM verified`), `SIM-RES-*` references, simulated courier dispatch, and unsent SMS/Companion drafts.
 - **Local HTTP Sandbox (`POPCORN_INTEGRATION_MODE=sandbox`, `ARC_API_BASE_URL=http://127.0.0.1:8002`):** Connects over real HTTP to `backend/app/sandbox_provider.py` with `Idempotency-Key` headers, `SBX-RES-*` references, gateway timeouts, and `RECONCILE` status lookup.
-- **Live Tekion APC Mode (`POPCORN_INTEGRATION_MODE=live`):** Documented in [evaluation/tekion_integration_map.md](evaluation/tekion_integration_map.md) and `GET /api/apc/contracts`; **no live Tekion production credentials are claimed.** Financial figures labeled **Estimated Capacity Value** are scheduling model estimates, not realized profit.
+- **Live Partner Integration Mode (`POPCORN_INTEGRATION_MODE=live`):** Documented in `GET /api/apc/contracts`; **no live production credentials are claimed.** Financial figures labeled **Estimated Capacity Value** are scheduling model estimates, not realized profit.
 
 | Group | Endpoints |
 |---|---|
@@ -219,7 +219,7 @@ Every screen and API response labels the active integration mode:
 | **Judge Challenge & CSV** | `POST /api/challenge/compare`, `GET /api/scenarios/sample-csv`, `POST /api/scenarios/import-csv` |
 | **HITL Locks & Lifecycle** | `POST /api/locks/{lock_id}/approve`, `/reject`, `/cancel`, `/reconcile`, `/retry-reserve`, `POST .../fulfillment/{action}` |
 | **Phone Companion (Public)** | `GET /api/companion/{ro_id}`, `/qr`, `POST /api/companion/{ro_id}/confirm`, `GET .../events` |
-| **Tekion APC, Analytics & Audit** | `GET /api/apc/contracts`, `GET /api/benchmarking`, `POST /api/economics`, `GET /api/audit-logs`, `/verify`, `/export` |
+| **Analytics, Contracts & Audit** | `GET /api/apc/contracts`, `GET /api/benchmarking`, `POST /api/economics`, `GET /api/audit-logs`, `/verify`, `/export` |
 
 </details>
 
@@ -245,11 +245,11 @@ python -m evaluation.benchmark && python -m evaluation.judge_benchmark && python
 
 | Layer | Technology | Role |
 |---|---|---|
-| **Orchestration API** | ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white) | REST endpoints, JWT RBAC, SSE `EventBus`, Tekion APC contract previews |
+| **Orchestration API** | ![FastAPI](https://img.shields.io/badge/FastAPI-009688?style=flat-square&logo=fastapi&logoColor=white) | REST endpoints, JWT RBAC, SSE `EventBus`, partner contract previews |
 | **Constraint Solver** | ![OR-Tools](https://img.shields.io/badge/OR--Tools_CP--SAT-0F172A?style=flat-square) | Joint supplier + bay/tech/lift/deadline scheduling in `2.35ms` median |
 | **Stateful Workflow** | ![LangGraph](https://img.shields.io/badge/LangGraph_SqliteSaver-1E293B?style=flat-square) | Persisted HITL `>$75` manager gate, crash recovery, `RECONCILE` & disruptions |
 | **Frontend Desk** | ![React](https://img.shields.io/badge/React_18_%2B_Vite-61DAFB?style=flat-square&logo=react&logoColor=black) | Porcelain Light SaaS UI, Gantt comparison, Beat Popcorn, CSV Lab & QR Companion |
-| **Verification** | ![Pytest](https://img.shields.io/badge/Pytest_%2B_Vitest_%2B_Playwright-0A9EDC?style=flat-square) | Unit, HTTP RBAC, NHTSA/Tekion provenance, E2E browser & 100-bay load tests |
+| **Verification** | ![Pytest](https://img.shields.io/badge/Pytest_%2B_Vitest_%2B_Playwright-0A9EDC?style=flat-square) | Unit, HTTP RBAC, NHTSA provenance, E2E browser & 100-bay load tests |
 
 ## Project Structure
 
@@ -266,16 +266,15 @@ Popcorn/
 │   │   ├── qr_svg.py                     # Pure-Python ISO-18004 QR SVG encoder & LAN IP helper
 │   │   ├── sustainability.py             # Circular Reman hub & EV shuttle CO2e scoring
 │   │   ├── benchmarking.py               # 500-RO historical dataset & NADA/Cox benchmarks
-│   │   ├── vpic_client.py / showcase.py  # NHTSA vPIC + Recalls provenance & Tekion evidence
+│   │   ├── vpic_client.py / showcase.py  # NHTSA vPIC + Recalls provenance & evidence
 │   │   ├── apc_contracts.py / arc_client.py / sandbox_provider.py
 │   │   ├── copilot_tools.py / copilot_grounded.py / copilot_llm.py
 │   │   └── security.py / database.py / db_locking.py / domain_fitment.py / events.py
-│   └── tests/                            # Pytest suite (solver, RBAC, NHTSA/Tekion, regressions)
+│   └── tests/                            # Pytest suite (solver, RBAC, NHTSA provenance, regressions)
 ├── evaluation/
 │   ├── benchmark.py                      # 100-case (40 dev + 60 held-out) 5-policy benchmark
 │   ├── judge_benchmark.py                # 8-case demo & spillover benchmark
-│   ├── load_test.py                      # 20–100 bay scaling, 10-thread lock & restart tests
-│   └── tekion_integration_map.md         # Tekion APC integration contract map
+│   └── load_test.py                      # 20–100 bay scaling, 10-thread lock & restart tests
 ├── frontend/
 │   ├── e2e/smoke.spec.js                 # Playwright E2E browser suite
 │   └── src/components/                   # ConsoleView, RecommendationCard, FulfillmentPanel,
