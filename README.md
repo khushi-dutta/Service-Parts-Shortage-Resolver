@@ -173,8 +173,7 @@ Financial figures labeled **Estimated Capacity Value** / **Estimated Net Capacit
 ├── evaluation/
 │   ├── benchmark.py                      # 100-case (40 dev + 60 held-out) 5-policy benchmark
 │   ├── judge_benchmark.py                # 8-case demo & spillover benchmark
-│   ├── dealership-study.md               # Uncoached advisor/manager validation protocol
-│   ├── feedback.csv                      # Observation log (awaiting participants)
+│   ├── load_test.py                      # 20- to 100-bay CP-SAT solver scaling benchmark
 │   └── tekion_integration_map.md         # Tekion APC integration contract map
 ├── frontend/
 │   ├── e2e/smoke.spec.js                 # Playwright E2E
