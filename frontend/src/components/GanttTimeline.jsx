@@ -37,19 +37,19 @@ function segmentTone(state) {
 }
 
 function shortSegLabel(row) {
-  if (row.state === "PARKED" || row.state === "PARKED_WAIT") return "STAGE";
+  if (row.state === "PARKED" || row.state === "PARKED_WAIT") return "Stage";
   if (row.state === "BACKFILL_RUN") return row.ro_id.replace("RO ", "");
-  if (row.state === "SPILLOVER_BAY") return `${row.ro_id.replace("RO ", "")} SPILL`;
+  if (row.state === "SPILLOVER_BAY") return `${row.ro_id.replace("RO ", "")} spillover`;
   if (row.state === "CASCADE_BAY") {
-    return `${row.ro_id.replace("RO ", "")} → ${row.bay_label || "CASCADE"}`;
+    return `${row.ro_id.replace("RO ", "")} â†’ ${row.bay_label || "CASCADE"}`;
   }
-  if (row.state === "SLA_LOCKED") return "SLA LOCK";
-  if (row.state === "PRIORITY_ACTIVE") return `${row.ro_id} PRIORITY`;
+  if (row.state === "SLA_LOCKED") return "Priority hold";
+  if (row.state === "PRIORITY_ACTIVE") return `${row.ro_id} priority`;
   if (row.state === "PENDING_MANAGER") return "HOLD · >$75 MGR GATE";
   if (row.state === "PROPOSED_RESUME" || row.state === "COMPLETED" || row.state === "RESUMED") {
-    return `${row.ro_id} PROJECTED`;
+    return `${row.ro_id} projected`;
   }
-  if (row.state === "PRESERVED_HOLD" || row.state === "BACKORDER_HOLD") return "PRESERVED / HOLD";
+  if (row.state === "PRESERVED_HOLD" || row.state === "BACKORDER_HOLD") return "Schedule held";
   return row.ro_id;
 }
 
@@ -104,7 +104,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
       if (p.start > cursor) {
         const gapDur = p.start - cursor;
         afterSegments.push({
-          label: `COURIER WAIT (${gapDur}m)`,
+          label: `Courier wait (${gapDur}m)`,
           title: `${formatMins(cursor)}–${formatMins(p.start)} · Courier transit wait (${gapDur}m${
             etaMinutes ? ` · Store ETA ${etaMinutes}m` : ""
           })`,
@@ -131,7 +131,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
     if (cursor < maxEnd) {
       const tailGap = maxEnd - cursor;
       afterSegments.push({
-        label: `COURIER WAIT (${tailGap}m)`,
+        label: `Courier wait (${tailGap}m)`,
         title: `${formatMins(cursor)}–${formatMins(maxEnd)} · Courier transit wait (${tailGap}m${
           etaMinutes ? ` · Store ETA ${etaMinutes}m` : ""
         })`,
@@ -159,7 +159,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
     <div className="card">
       <div className="card-header">
         <div>
-          <div className="card-eyebrow">BEFORE VS. AFTER TIMELINE (PROPOSED)</div>
+          <div className="card-eyebrow">Schedule impact</div>
           <div className="card-subtitle">
             Waiting idle vs. proposed recovery schedule
             {resolution?.selected_store?.eta_minutes
@@ -169,7 +169,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
         </div>
         <span className={hasSchedule(resolution) ? "badge badge-emerald" : "badge badge-stone"}>
           {resolution
-            ? `Cap. $${resolution.gross_recovered_usd.toFixed(0)} − $${resolution.courier_cost_usd.toFixed(0)} − $${resolution.swap_buffer_usd.toFixed(0)} = ${
+            ? `Gross $${resolution.gross_recovered_usd.toFixed(0)} − $${resolution.courier_cost_usd.toFixed(0)} − $${resolution.swap_buffer_usd.toFixed(0)} = ${
                 money(resolution.net_saved_usd)
               }`
             : `Exposure: -$${baselineExposure}`}
@@ -178,7 +178,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
 
       <div className="gantt-wrap">
         <div className="gantt-axis">
-          <span>TIMELINE</span>
+          <span>Timeline</span>
           {ganttData.ticks.map((t, idx) => (
             <span key={idx}>{t}</span>
           ))}
@@ -197,10 +197,10 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
               style={{ width: "76%" }}
               title="Bay remains idle waiting on part"
             >
-              {resolution?.ro_id || selectedRo} STALLED ON LIFT (IDLE BAY)
+              {resolution?.ro_id || selectedRo} stalled on lift
             </div>
             <div className="gantt-seg seg-stone" style={{ width: "24%" }}>
-              DELAYED
+              Delayed
             </div>
           </div>
         </div>
@@ -225,7 +225,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
           <div className="gantt-track">
             {isStandby ? (
               <div className="gantt-seg seg-stone" style={{ width: "100%" }}>
-                STANDBY · CLICK PLAN RECOVERY TO EVALUATE SCHEDULE
+                Plan recovery to compare schedules
               </div>
             ) : showProposed && ganttData.afterSegments.length > 0 ? (
               ganttData.afterSegments.map((seg, idx) => (
@@ -240,7 +240,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
               ))
             ) : (
               <div className="gantt-seg seg-amber" style={{ width: "100%" }}>
-                NO SAFE PLAN · EXISTING SCHEDULE PRESERVED
+                No feasible plan · Existing schedule preserved
               </div>
             )}
           </div>

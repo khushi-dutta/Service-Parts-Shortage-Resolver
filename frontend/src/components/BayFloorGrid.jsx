@@ -2,6 +2,7 @@ import React from "react";
 import { Play, Wrench } from "lucide-react";
 
 export function BayFloorGrid({
+  repairOrders = [],
   bayFilter,
   setBayFilter,
   filteredBays,
@@ -13,13 +14,14 @@ export function BayFloorGrid({
   setCustomForm,
   setCustomOpen,
 }) {
+  const order = repairOrders.find((ro) => ro.id === selectedBayDetail?.current_ro_id);
   return (
     <div className="split-12">
       <div className="card">
         <div className="card-header">
           <div className="card-eyebrow">
             <Wrench size={13} />
-            20-BAY DEALERSHIP FLOOR
+            20-bay dealership floor
           </div>
           <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             {["ALL", "ACTIVE", "STALLED", "RECOVERED", "LOCKED_VIP"].map((f) => (
@@ -84,7 +86,7 @@ export function BayFloorGrid({
 
       <div className="card">
         <div className="card-header">
-          <div className="card-eyebrow">BAY INSPECTOR</div>
+          <div className="card-eyebrow">Bay inspector</div>
           <span className="badge badge-accent">{selectedBayDetail?.label || "Bay 04"}</span>
         </div>
         {selectedBayDetail ? (
@@ -92,6 +94,7 @@ export function BayFloorGrid({
             <div>
               <div className="meta-label">Assigned Repair Order</div>
               <div className="meta-val">{selectedBayDetail.current_ro_id}</div>
+              {order && <div style={{ fontSize: 13, lineHeight: 1.7, marginTop: 8 }}><strong>{order.vehicle}</strong><br/>{order.customer_name}<br/>{order.required_part_id} · {order.duration_minutes}m · {order.scheduled_window}<p>{order.notes}</p></div>}
             </div>
             <div>
               <div className="meta-label">Lift Hardware</div>
@@ -129,7 +132,8 @@ export function BayFloorGrid({
               <button
                 className="btn"
                 onClick={() => {
-                  setCustomForm((prev) => ({ ...prev, bayId: selectedBayDetail.id }));
+                  if (order) setSelectedRo(order.id);
+                  setCustomForm((prev) => ({ ...prev, bayId: selectedBayDetail.id, durationMinutes: order?.duration_minutes || 150, labourRate: order?.labour_rate || 165, vin: order?.vin || "" }));
                   setCustomOpen(true);
                   setActiveView("console");
                 }}

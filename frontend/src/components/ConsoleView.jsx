@@ -1,13 +1,19 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Bot, Code2, FileSpreadsheet, Play, Radio, ShieldCheck, Sliders, Swords, X, Zap } from "lucide-react";
 import { apiJson } from "../api/client";
+import { Overlay } from "./Overlay";
+import { WorkspaceMenu } from "./WorkspaceMenu";
 import { BeatPopcornChallenge } from "./BeatPopcornChallenge";
+import { NhtsaEvidence } from "./NhtsaEvidence";
 import { CsvImportModal } from "./CsvImportModal";
 import { FulfillmentPanel } from "./FulfillmentPanel";
 import { GanttTimeline } from "./GanttTimeline";
 import { RecommendationCard } from "./RecommendationCard";
 
 export function ConsoleView({
+  demoTool, onDemoToolHandled,
+  challengeOpen,
+  setChallengeOpen,
   resolution,
   dashboard,
   selectedRo,
@@ -36,14 +42,14 @@ export function ConsoleView({
   refreshDashboard,
 }) {
   const [vinCheck, setVinCheck] = useState(null);
+  const [apcError, setApcError] = useState("");
   const [apcContracts, setApcContracts] = useState(null);
   const [apcOpen, setApcOpen] = useState(false);
-  const [challengeOpen, setChallengeOpen] = useState(false);
   const [csvOpen, setCsvOpen] = useState(false);
 
   async function checkVinIdentity() {
     const vin = (customForm.vin || "").trim();
-    if (!vin) return;
+    if (!vin) { setVinCheck({ vehicle_label: "Enter a VIN or use the demo VIN to begin.", fitment_note: "Lookup not started" }); return; }
     try {
       const data = await apiJson(`/api/vin/${encodeURIComponent(vin)}`, { token, role });
       setVinCheck(data);
@@ -54,13 +60,15 @@ export function ConsoleView({
 
   async function openApcModal() {
     setApcOpen(true);
+    setApcError("");
     try {
       const data = await apiJson(
         `/api/apc/contracts?ro_id=${encodeURIComponent(selectedRo)}&part_id=${encodeURIComponent(activePart)}&bay_id=${encodeURIComponent(activeBayId)}`,
         { token, role }
       );
       setApcContracts(data);
-    } catch {
+    } catch (err) {
+      setApcError(err.message);
       setApcContracts(null);
     }
   }
@@ -111,6 +119,13 @@ export function ConsoleView({
     };
   }, [dashboard, activePart, resolution]);
 
+  useEffect(() => {
+    if (!demoTool) return;
+    if (demoTool.name === "csv") setCsvOpen(true);
+    if (demoTool.name === "apc") openApcModal();
+    onDemoToolHandled?.();
+  }, [demoTool]);
+
   const baselineExposure = activeRoObj
     ? Math.round((activeRoObj.duration_minutes / 60) * activeRoObj.labour_rate)
     : 412;
@@ -125,58 +140,19 @@ export function ConsoleView({
 
   return (
     <>
-      {/* Live Tekion ARC Webhook Feed + APC Contract Button */}
-      <div
-        className="card"
-        style={{
-          marginBottom: 14,
-          padding: "10px 14px",
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          gap: 10,
-          flexWrap: "wrap",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5 }}>
-          <span className="badge badge-accent">
-            <Radio size={11} /> TEKION ARC EVENT
-          </span>
-          <span style={{ color: "var(--ink-secondary)" }}>
-            {resolution
-              ? `${resolution.run_id} · ${resolution.decision_latency_display} CP-SAT solve · ${resolution.lifecycle_stage}`
-              : `Bay 04 · ${selectedRo} flagged ${activePart} shortage ($${baselineExposure} idle exposure)`}
-          </span>
-        </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button
-            type="button"
-            className={`btn btn-sm ${challengeOpen ? "btn-primary" : ""}`}
-            onClick={() => setChallengeOpen((v) => !v)}
-          >
-            <Swords size={12} /> {challengeOpen ? "Hide Beat Popcorn" : "Beat Popcorn Challenge"}
-          </button>
-          <button type="button" className="btn btn-sm" onClick={() => setCsvOpen(true)}>
-            <FileSpreadsheet size={12} /> Import Custom CSV
-          </button>
-          <button type="button" className="btn btn-sm" onClick={openApcModal}>
-            <Code2 size={12} /> Tekion APC Contracts
-          </button>
-        </div>
+      <div className="workspace-tools-row">
+        <span className="workspace-context">{activeBayId.replace("BAY-", "Bay ")} · {activePart} · {storeStats.localAvail} in local stock</span>
+        <WorkspaceMenu label="Workspace tools">
+          <button onClick={() => setCsvOpen(true)}><FileSpreadsheet size={16} />Import custom CSV</button>
+          <button onClick={openApcModal}><Code2 size={16} />Tekion APC contracts</button>
+          <button onClick={() => setCustomOpen(true)}><Sliders size={16} />Custom shortage lab</button>
+          <button onClick={() => setChallengeOpen(true)}><Swords size={16} />Beat Popcorn challenge</button>
+        </WorkspaceMenu>
       </div>
-
-      {challengeOpen && (
-        <BeatPopcornChallenge
-          dashboard={dashboard}
-          selectedRo={selectedRo}
-          activeScenario={resolution?.scenario || "judge_case"}
-          importedScenario={importedScenario}
-          customPromiseMinutes={customPromiseMinutes}
-          token={token}
-          role={role}
-        />
-      )}
-
+      {challengeOpen && <Overlay title="Beat Popcorn challenge" wide onClose={() => setChallengeOpen(false)}>
+        <BeatPopcornChallenge dashboard={dashboard} selectedRo={selectedRo} activeScenario={resolution?.scenario || "judge_case"} importedScenario={importedScenario} customPromiseMinutes={customPromiseMinutes} token={token} role={role} />
+      </Overlay>}
+      <div className="recovery-layout"><div className="recovery-primary">
       {/* 1. Recovery Plan Recommendation Card */}
       <RecommendationCard
         resolution={resolution}
@@ -203,53 +179,20 @@ export function ConsoleView({
         onOpenCustomLab={() => setCustomOpen(true)}
       />
 
-      {/* Before-and-After Timeline + Fulfillment & Customer Update */}
-      <div className="split-12">
-        <GanttTimeline
-          resolution={resolution}
-          selectedRo={selectedRo}
-          baselineExposure={baselineExposure}
-        />
-
-        <FulfillmentPanel
-          resolution={resolution}
-          dashboard={dashboard}
-          selectedRo={selectedRo}
-          activeRoObj={activeRoObj}
-          smsConfirmed={smsConfirmed}
-          handleAcknowledgeSms={handleAcknowledgeSms}
-          loading={loading}
-          token={token}
-          role={role}
-          refreshDashboard={refreshDashboard}
-        />
-      </div>
-
+      <GanttTimeline resolution={resolution} selectedRo={selectedRo} baselineExposure={baselineExposure} />
+      </div><aside className="recovery-secondary" aria-label="Execution and customer updates">
+        <FulfillmentPanel resolution={resolution} dashboard={dashboard} selectedRo={selectedRo} activeRoObj={activeRoObj} smsConfirmed={smsConfirmed} handleAcknowledgeSms={handleAcknowledgeSms} loading={loading} token={token} role={role} refreshDashboard={refreshDashboard} />
       {/* Advisor Scenarios & Practical Constraint Lab */}
-      <div className="card" style={{ marginBottom: 18 }}>
+      <div className="card scenario-card">
         <div className="card-header">
           <div>
-            <div className="card-eyebrow">SHORTAGE SCENARIOS &amp; PRACTICAL CONSTRAINTS</div>
-            <div className="card-subtitle">
-              Test routine, approval, uncertain reservation, circular fallback, and infeasible cases — or adjust bay, lift, movability, and deadline constraints.
-            </div>
+            <div className="card-eyebrow">Edge-case scenarios</div>
+            <div className="card-subtitle">Explore how the plan responds.</div>
           </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-            {onOpenCopilot && (
-              <button type="button" className="btn btn-sm" onClick={onOpenCopilot}>
-                <Bot size={13} style={{ color: "var(--accent)" }} /> Ask Assistant
-              </button>
-            )}
-            <button
-              className={`btn btn-sm ${customOpen ? "btn-primary" : ""}`}
-              onClick={() => setCustomOpen((v) => !v)}
-            >
-              <Sliders size={12} /> {customOpen ? "Hide Custom Lab" : "Custom Shortage Lab"}
-            </button>
-          </div>
+          <button className="btn btn-ghost btn-sm" onClick={() => setCustomOpen(true)}>Custom lab</button>
         </div>
-
         {customOpen && (
+          <Overlay title="Custom shortage lab" onClose={() => setCustomOpen(false)}>
           <div className="custom-lab-grid" style={{ marginBottom: 16 }}>
             <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
               Bay
@@ -387,16 +330,8 @@ export function ConsoleView({
                   <ShieldCheck size={12} /> Decode
                 </button>
               </div>
-              {vinCheck && (
-                <div style={{ fontSize: 10.5, color: "var(--ink-muted)", marginTop: 3 }}>
-                  {vinCheck.vehicle_label || "Offline"} — {vinCheck.fitment_note}
-                  {vinCheck.open_recalls_count > 0 && (
-                    <span className="badge badge-crimson" style={{ marginLeft: 4 }}>
-                      {vinCheck.open_recalls_count} Open NHTSA Recall(s)
-                    </span>
-                  )}
-                </div>
-              )}
+              <button type="button" className="btn btn-sm" onClick={() => { setCustomForm((prev) => ({ ...prev, vin: "WA1VAAF77RD018421" })); setVinCheck(null); }}>Use demo Audi VIN</button>
+              {vinCheck && <NhtsaEvidence evidence={vinCheck} />}
             </label>
             <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
               Promised completion
@@ -439,6 +374,7 @@ export function ConsoleView({
               <Play size={13} /> Solve Custom
             </button>
           </div>
+          </Overlay>
         )}
 
         <div className="chaos-grid">
@@ -467,6 +403,7 @@ export function ConsoleView({
         </div>
       </div>
 
+      </aside></div>
       {/* Custom Dealership CSV Importer Modal */}
       <CsvImportModal
         open={csvOpen}
@@ -480,25 +417,9 @@ export function ConsoleView({
 
       {/* Tekion APC Contract Schema Modal */}
       {apcOpen && (
-        <div className="drawer-backdrop" onClick={() => setApcOpen(false)}>
-          <div
-            className="copilot-drawer"
-            role="dialog"
-            aria-modal="true"
-            aria-label="Tekion APC Contracts"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="card-header" style={{ marginBottom: 8 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                <Code2 size={17} style={{ color: "var(--accent)" }} />
-                <strong>Tekion Automotive Partner Cloud (APC) Contracts</strong>
-              </div>
-              <button className="btn btn-sm" onClick={() => setApcOpen(false)} aria-label="Close APC Modal">
-                <X size={14} />
-              </button>
-            </div>
+        <Overlay title="Tekion APC contracts" drawer onClose={() => setApcOpen(false)}>
             <p style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 0 }}>
-              {apcContracts?.scope_note || "Loading Tekion APC schema contracts..."}
+              {apcError || apcContracts?.scope_note || "Loading Tekion APC schema contracts..."}
             </p>
             <div className="copilot-messages">
               {(apcContracts?.contracts || []).map((c) => (
@@ -524,8 +445,7 @@ export function ConsoleView({
                 </div>
               ))}
             </div>
-          </div>
-        </div>
+        </Overlay>
       )}
     </>
   );

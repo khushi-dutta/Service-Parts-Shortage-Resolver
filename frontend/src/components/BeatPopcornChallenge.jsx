@@ -95,7 +95,7 @@ export function BeatPopcornChallenge({
         <div>
           <div className="card-eyebrow">
             <Swords size={13} />
-            BEAT POPCORN · INTERACTIVE DISPATCH CHALLENGE
+            Choose a plan. Compare with Popcorn.
           </div>
           <div className="card-subtitle">
             Pick your own supplier, bay, and technician for {selectedRo}. Popcorn scores your plan against CP-SAT using the exact same deadlines &amp; constraints.
@@ -193,9 +193,9 @@ export function BeatPopcornChallenge({
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                <strong style={{ fontSize: 12.5 }}>YOUR PICK</strong>
+                <strong style={{ fontSize: 12.5 }}>Your pick</strong>
                 <span className={result.judge_pick.feasible ? "badge badge-emerald" : "badge badge-crimson"}>
-                  {result.judge_pick.feasible ? `✓ Holds ${result.promised_clock}` : "✗ Fails Constraints"}
+                  {result.judge_pick.feasible ? ` Holds ${result.promised_clock}` : " Fails Constraints"}
                 </span>
               </div>
               <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.55 }}>
@@ -224,9 +224,9 @@ export function BeatPopcornChallenge({
               }}
             >
               <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 6 }}>
-                <strong style={{ fontSize: 12.5 }}>POPCORN CP-SAT OPTIMAL</strong>
+                <strong style={{ fontSize: 12.5 }}>Popcorn cp-sat optimal</strong>
                 <span className={result.popcorn_pick.feasible ? "badge badge-emerald" : "badge badge-crimson"}>
-                  {result.popcorn_pick.feasible ? `✓ Holds ${result.promised_clock}` : "✗ Escalated"}
+                  {result.popcorn_pick.feasible ? ` Holds ${result.promised_clock}` : " Escalated"}
                 </span>
               </div>
               <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.55 }}>

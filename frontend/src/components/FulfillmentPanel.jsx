@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { Camera, CheckCircle2, ExternalLink, MessageSquare, QrCode, Smartphone, Truck, XCircle } from "lucide-react";
 import { apiJson } from "../api/client";
-import { LIFECYCLE_STAGE_LABELS, hasSchedule, integrationModeLabel } from "../presentation";
+import { Overlay } from "./Overlay";
+import { humanStatus, LIFECYCLE_STAGE_LABELS, hasSchedule, integrationModeLabel } from "../presentation";
 
 export function FulfillmentPanel({
   resolution,
@@ -142,80 +143,38 @@ export function FulfillmentPanel({
     : 0;
 
   return (
-    <div className="card" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-      {/* Fulfillment & Provider Reference Section */}
-      {canFulfill && (
-        <div
-          style={{
-            paddingBottom: 12,
-            borderBottom: "1px solid var(--border-hairline)",
-          }}
-        >
+    <div className="fulfillment-stack">
+        <div className="card fulfillment-card">
           <div className="card-header" style={{ marginBottom: 8 }}>
             <div className="card-eyebrow">
               <Truck size={13} />
-              RESERVATION &amp; DISPATCH LIFECYCLE
+              Reservation &amp; dispatch
             </div>
             <span className="badge badge-stone">
               {integrationModeLabel(resolution?.integration_mode)}
             </span>
           </div>
-          <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", display: "flex", flexDirection: "column", gap: 4, marginBottom: 10 }}>
-            <div>
-              Operation ID: <strong style={{ fontFamily: "var(--font-mono)" }}>{lockId}</strong>
-              {providerRef && (
-                <>
-                  {" "}· Provider ref: <strong style={{ fontFamily: "var(--font-mono)" }}>{providerRef}</strong>
-                </>
-              )}
-            </div>
-            {receipt.courier_id && (
-              <div>
-                Courier reference <strong style={{ fontFamily: "var(--font-mono)" }}>{receipt.courier_id}</strong> ·{" "}
-                <span className="badge badge-accent">{receipt.courier_status || "DISPATCHED"}</span>
-              </div>
-            )}
-            {receipt.message_id && (
-              <div>
-                Message reference <strong style={{ fontFamily: "var(--font-mono)" }}>{receipt.message_id}</strong> ·{" "}
-                <strong>{receipt.message_status}</strong>
-              </div>
-            )}
-            {receipt.repair_completed && (
-              <div>
-                <span className="badge badge-emerald">REPAIR COMPLETED</span>
-              </div>
-            )}
+          <ol className="dispatch-stepper">
+            {[
+              { title: "Plan approved", done: ["RESERVED", "DISPATCH_PENDING", "DISPATCHED", "DELIVERED", "COMPLETED"].includes(currentStage), sub: resolution?.requires_manager_approval ? "Awaiting manager approval" : resolution ? "Approval policy checked" : "Evaluate a recovery plan first" },
+              { title: "Part reserved", done: ["RESERVED", "DISPATCH_PENDING", "DISPATCHED", "DELIVERED", "COMPLETED"].includes(currentStage), sub: providerRef || "Awaiting provider confirmation" },
+              { title: "Courier dispatched", done: ["DISPATCHED", "DELIVERED", "COMPLETED"].includes(currentStage), sub: receipt.courier_id || "Courier not yet booked" },
+              { title: "Part received & repair completed", done: currentStage === "COMPLETED", sub: receipt.part_delivered ? "Part received" : "Delivery receipt required" },
+            ].map((step, index) => <li key={step.title} className={step.done ? "done" : "pending"}>
+              <span className="step-circle">{step.done ? <CheckCircle2 size={14} /> : index + 1}</span>
+              <div><strong>{step.title}</strong><small>{step.sub}</small></div>
+            </li>)}
+          </ol>
+          <div className="dispatch-actions">
+            {canFulfill && action && <button className="btn btn-primary" disabled={pending} onClick={() => runFulfillment(action)}>{actionLabel}</button>}
+            {!canFulfill && <span className="badge badge-stone">{humanStatus(currentStage)}</span>}
+            {canFulfill && !receipt.courier_id && receipt.courier_status !== "DISPATCH_PENDING" && <button className="btn btn-sm" disabled={pending} onClick={() => runFulfillment("queue-dispatch")}>Queue dispatch</button>}
+            {canFulfill && receipt.courier_id && !receipt.part_delivered && action !== "mark-delivered" && <button className="btn btn-sm" disabled={pending} onClick={() => runFulfillment("mark-delivered")}>Mark part delivered</button>}
+            {canFulfill && !receipt.repair_completed && activeLock?.status !== "CANCELLED" && <button className="btn btn-sm" disabled={pending} onClick={runCancelLock}>Cancel reservation</button>}
           </div>
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            {action && (
-              <button className="btn btn-primary btn-sm" disabled={pending} onClick={() => runFulfillment(action)}>
-                {actionLabel}
-              </button>
-            )}
-            {!receipt.courier_id && receipt.courier_status !== "DISPATCH_PENDING" && (
-              <button className="btn btn-sm" disabled={pending} onClick={() => runFulfillment("queue-dispatch")}>
-                Queue dispatch (Pending)
-              </button>
-            )}
-            {receipt.courier_id && !receipt.part_delivered && action !== "mark-delivered" && (
-              <button className="btn btn-sm" disabled={pending} onClick={() => runFulfillment("mark-delivered")}>
-                Mark part delivered
-              </button>
-            )}
-            {!receipt.repair_completed && activeLock?.status !== "CANCELLED" && (
-              <button className="btn btn-danger btn-sm" disabled={pending} onClick={runCancelLock}>
-                <XCircle size={12} /> Cancel reservation
-              </button>
-            )}
-            <span style={{ fontSize: 11, color: "var(--ink-muted)" }}>
-              Stage:{" "}
-              <strong>
-                {LIFECYCLE_STAGE_LABELS[currentStage] || currentStage}
-              </strong>
-              {!receipt.part_delivered && " · Delivery receipt required before repair completion"}
-            </span>
-          </div>
+          {lockId && <details className="dispatch-details"><summary>Reservation details</summary>
+            <p>Operation: {lockId}<br/>Status: {humanStatus(currentStage)}<br/>Provider: {providerRef || "Pending"}<br/>Courier reference: {receipt.courier_id || "Pending"}<br/>Message: {humanStatus(receipt.message_status)}<br/>Message reference: {receipt.message_id || "Pending"}</p>
+          </details>}
           {resolution?.what_changed?.new_plan_version && (
             <div
               style={{
@@ -238,14 +197,13 @@ export function FulfillmentPanel({
             </p>
           )}
         </div>
-      )}
 
-      {/* Customer SMS Draft Preview + Theme 3 Proactive Service Status Companion */}
-      <div>
+      {/* Customer communication */}
+      <div className="card fulfillment-card">
         <div className="card-header" style={{ marginBottom: 8 }}>
           <div className="card-eyebrow">
             <MessageSquare size={13} />
-            SMS DRAFT PREVIEW — NOT SENT
+            Customer update
           </div>
           <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
             <button
@@ -256,7 +214,7 @@ export function FulfillmentPanel({
               <Smartphone size={12} /> {showCompanion ? "Hide Companion App" : "Customer Companion Preview"}
             </button>
             <span className="badge badge-emerald">
-              {smsConfirmed ? "DEMO REPLY RECORDED" : resolution?.customer_sms?.status || "STANDBY"}
+              {smsConfirmed ? "Demo reply recorded" : humanStatus(resolution?.customer_sms?.status || "DRAFT_NOT_SENT")}
             </span>
           </div>
         </div>
@@ -273,23 +231,16 @@ export function FulfillmentPanel({
         </div>
 
         {showCompanion && (
-          <div
-            style={{
-              marginTop: 12,
-              padding: "12px 14px",
-              borderRadius: 10,
-              border: "1px solid var(--accent-border)",
-              background: "var(--bg-subtle)",
-            }}
-          >
+          <Overlay title="Customer portal preview" drawer onClose={() => setShowCompanion(false)}>
+          <div className="phone-preview">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8, flexWrap: "wrap", gap: 6 }}>
               <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--accent)" }}>
-                THEME 3 · PHONE CUSTOMER COMPANION (SCAN QR OR OPEN LIVE VIEW)
+                Customer portal preview
               </span>
               <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
                 {phoneConfirm && (
                   <span className="badge badge-emerald">
-                    📱 Phone Confirmed: {phoneConfirm.action}
+                     Phone Confirmed: {humanStatus(phoneConfirm.action)}
                   </span>
                 )}
                 {qrInfo?.companion_path ? (
@@ -340,7 +291,7 @@ export function FulfillmentPanel({
                     <QrCode size={12} style={{ color: "var(--accent)" }} /> Scan on Phone (Same Wi-Fi)
                   </div>
                   <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, wordBreak: "break-all", color: "var(--emerald)" }}>
-                    {qrInfo.qr_url}
+                    Signed customer link · Expires automatically
                   </div>
                   <div style={{ color: "var(--ink-muted)" }}>
                     Dealership status updates &amp; customer confirmations sync live via SSE.
@@ -350,7 +301,7 @@ export function FulfillmentPanel({
             )}
 
             {/* 4-Stage Customer Progress Bar */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6, marginBottom: 10 }}>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 6, marginBottom: 10 }}>
               {[
                 { step: 1, label: "Part Located" },
                 { step: 2, label: "EV Shuttle Transit" },
@@ -371,7 +322,7 @@ export function FulfillmentPanel({
                       color: done ? "var(--emerald)" : "var(--ink-muted)",
                     }}
                   >
-                    {done ? "✓ " : "○ "}
+                    {done ? " " : "○ "}
                     {st.label}
                   </div>
                 );
@@ -417,6 +368,7 @@ export function FulfillmentPanel({
               </div>
             </div>
           </div>
+          </Overlay>
         )}
 
         <div
@@ -439,7 +391,7 @@ export function FulfillmentPanel({
           >
             {smsConfirmed ? (
               <>
-                <CheckCircle2 size={12} /> Simulated reply recorded ✓
+                <CheckCircle2 size={12} /> Simulated reply recorded
               </>
             ) : (
               "Simulate Customer Reply"

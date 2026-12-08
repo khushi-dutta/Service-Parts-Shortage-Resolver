@@ -17,7 +17,7 @@ export function SourcingNetworkMap({
       <div className="card-header">
         <div className="card-eyebrow">
           <Network size={13} />
-          SOURCING TOPOLOGY &amp; REVISED SLOTS
+          Sourcing topology &amp; revised slots
         </div>
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
           {vinFitment && (

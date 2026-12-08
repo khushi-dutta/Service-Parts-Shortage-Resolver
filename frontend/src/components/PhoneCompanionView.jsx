@@ -172,7 +172,7 @@ export function PhoneCompanionView({ roId, companionToken: propToken }) {
         {/* Live 4-Step Repair Progress */}
         <div className="card" style={{ padding: "16px 18px" }}>
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-            <div className="card-eyebrow">LIVE REPAIR TRACKER</div>
+            <div className="card-eyebrow">Live repair tracker</div>
             <button type="button" className="btn btn-sm" onClick={fetchStatus} aria-label="Refresh status">
               <RefreshCw size={12} />
             </button>
@@ -198,7 +198,7 @@ export function PhoneCompanionView({ roId, companionToken: propToken }) {
                     className={done ? "badge badge-emerald" : "badge badge-stone"}
                     style={{ marginTop: 2 }}
                   >
-                    {done ? "✓" : s.num}
+                    {done ? "" : s.num}
                   </span>
                   <div>
                     <div style={{ fontWeight: active ? 700 : 600, fontSize: 13 }}>{s.title}</div>
@@ -213,7 +213,7 @@ export function PhoneCompanionView({ roId, companionToken: propToken }) {
         {/* Technician Digital MPI Media */}
         <div className="card" style={{ padding: "16px 18px" }}>
           <div className="card-eyebrow" style={{ marginBottom: 8 }}>
-            <Camera size={12} /> TECHNICIAN DIGITAL INSPECTION
+            <Camera size={12} /> Technician digital inspection
           </div>
           <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
             <div
@@ -243,7 +243,7 @@ export function PhoneCompanionView({ roId, companionToken: propToken }) {
 
         {/* Interactive Customer Actions (Syncs back to Advisor Desk) */}
         <div className="card" style={{ padding: "16px 18px" }}>
-          <div className="card-eyebrow" style={{ marginBottom: 8 }}>YOUR CONFIRMATION</div>
+          <div className="card-eyebrow" style={{ marginBottom: 8 }}>Your confirmation</div>
           {confirmation ? (
             <div className="card-emerald" style={{ padding: "10px 12px", fontSize: 12.5 }}>
               <CheckCircle2 size={14} style={{ verticalAlign: "middle", marginRight: 6 }} />

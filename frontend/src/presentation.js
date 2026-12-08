@@ -18,10 +18,10 @@ export function hasSchedule(r) {
 }
 
 export function integrationModeLabel(mode) {
-  if (mode === "sandbox") return "LOCAL PROVIDER SIMULATOR (HTTP)";
-  if (mode === "live") return "LIVE HTTP DMS";
-  if (mode === "local_simulator") return "LOCAL PROVIDER SIMULATOR (IN-PROCESS)";
-  return "SIMULATED LOCAL DATA";
+  if (mode === "sandbox") return "Local provider simulator (HTTP)";
+  if (mode === "live") return "Live HTTP DMS";
+  if (mode === "local_simulator") return "Local provider simulator";
+  return "Simulated data";
 }
 
 export function timezoneAbbrev(tzName = "America/Los_Angeles") {
@@ -56,3 +56,18 @@ export const LIFECYCLE_STAGE_LABELS = {
   EXPIRED: "Expired",
   RECONCILE: "Reconcile",
 };
+
+
+export function humanStatus(value) {
+  const labels = {
+    AUTONOMOUS_RECOVERED: "Recovery plan ready", MANAGER_APPROVED_DISPATCH: "Approved for dispatch",
+    MANAGER_GATE: "Manager approval required", MANAGER_APPROVAL_REQUIRED: "Manager approval required",
+    MANAGER_REJECTED: "Transfer declined", VIP_SLA_LOCKED: "Priority promise protected",
+    VENDOR_BACKORDER_HANDOFF: "Vendor follow-up needed", DRAFT_NOT_SENT: "Draft — Not sent",
+    RECONCILE: "Reservation needs review", NO_SAFE_PLAN: "No feasible plan", STANDBY: "Awaiting plan",
+    PASS: "Passed", REJECTED: "Rejected", CONFIRM_ETA: "Pickup time confirmed", APPROVE_REMAN: "Reman approved",
+  };
+  if (!value) return "Awaiting update";
+  const text = String(value);
+  return labels[text] || text.charAt(0).toUpperCase() + text.slice(1).toLowerCase().replaceAll("_", " ");
+}

@@ -1,3 +1,4 @@
+import { Overlay } from "./Overlay";
 import React, { useState } from "react";
 import { FileSpreadsheet, Play, Upload, X } from "lucide-react";
 import { apiJson } from "../api/client";
@@ -56,26 +57,10 @@ export function CsvImportModal({
   }
 
   return (
-    <div className="drawer-backdrop" onClick={onClose}>
-      <div
-        className="copilot-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-label="Import Dealership CSV"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="card-header" style={{ marginBottom: 8 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <FileSpreadsheet size={17} style={{ color: "var(--accent)" }} />
-            <strong>Import Dealership Scenario (CSV)</strong>
-          </div>
-          <button className="btn btn-sm" onClick={onClose} aria-label="Close CSV Modal">
-            <X size={14} />
-          </button>
-        </div>
-
+    <Overlay title="Import dealership CSV" onClose={onClose}>
+        {role !== "MANAGER" && <p role="note">Advisor preview: you can load and inspect the sample. Switch to manager to import and solve.</p>}
         <p style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 0 }}>
-          Upload or paste a CSV containing <code>TECH</code>, <code>INVENTORY</code>, and <code>RO</code> rows.
+          Upload or paste a CSV containing <code>TECH</code>, <code>Inventory</code>, and <code>RO</code> rows.
           Popcorn validates schema &amp; constraints, imports into SQLite, and runs OR-Tools CP-SAT live.
         </p>
 
@@ -124,7 +109,6 @@ export function CsvImportModal({
             <Play size={13} /> {loading ? "Validating & Solving..." : "Validate & Solve CSV"}
           </button>
         </div>
-      </div>
-    </div>
+    </Overlay>
   );
 }

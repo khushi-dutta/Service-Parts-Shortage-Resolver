@@ -16,6 +16,7 @@ import {
   LIFECYCLE_STAGES,
   LIFECYCLE_STAGE_LABELS,
   hasSchedule,
+  humanStatus,
   money,
   timezoneAbbrev,
 } from "../presentation";
@@ -89,12 +90,12 @@ export function RecommendationCard({
 
   return (
     <section
-      className={`card ${
+      className={`card recommendation-hero ${
         isStandby || isInfeasible ? "banner-critical" : isHold || isReconcile ? "banner-hold" : ""
       }`}
       style={{
         marginBottom: 18,
-        borderLeftWidth: 4,
+        borderLeftWidth: 1,
         borderLeftColor:
           isStandby || isInfeasible
             ? "var(--crimson)"
@@ -124,8 +125,8 @@ export function RecommendationCard({
                 : "badge badge-emerald"
             }
           >
-            {isStandby || isInfeasible ? "⚠ " : isHold || isReconcile ? "⏳ " : "✓ "}
-            {resolution?.outcome || "BLOCKED · AWAITING PLAN"}
+            <ShieldCheck size={13} />
+            {isHold ? "Manager approval required" : isStandby ? "Blocked · Awaiting plan" : humanStatus(resolution?.outcome)}
           </span>
           {resolution?.plan_version && (
             <span className="badge badge-accent">Plan v{resolution.plan_version}</span>
@@ -145,31 +146,6 @@ export function RecommendationCard({
           )}
         </div>
 
-        {/* 8-State Lifecycle Progression Pills (never color-only) */}
-        <div style={{ display: "flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
-          {LIFECYCLE_STAGES.map((stage, idx) => {
-            const active = currentStage === stage;
-            const reached = stageIndex > idx && !isReconcile && !isInfeasible;
-            const label = LIFECYCLE_STAGE_LABELS[stage] || stage;
-            return (
-              <span
-                key={stage}
-                title={`${stage} (${label})`}
-                className={
-                  active
-                    ? "badge badge-emerald"
-                    : reached
-                    ? "badge badge-accent"
-                    : "badge badge-stone"
-                }
-                style={{ opacity: active || reached ? 1 : 0.45, fontSize: 10 }}
-              >
-                {reached ? "✓ " : active ? "● " : ""}
-                {label}
-              </span>
-            );
-          })}
-        </div>
       </div>
 
       {/* Main Decision Answer */}
@@ -199,7 +175,7 @@ export function RecommendationCard({
               }}
             >
               <div className="meta-label" style={{ color: "var(--crimson)", marginBottom: 6 }}>
-                CONSTRUCTIVE RECOVERY OPTIONS (EXISTING SCHEDULE PRESERVED)
+                Recovery options · Existing schedule preserved
               </div>
               <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
                 {infeasOpts.map((opt) => (
@@ -269,7 +245,7 @@ export function RecommendationCard({
           <div>
             <div className="meta-label" style={{ color: "var(--emerald)", marginBottom: 4 }}>
               <Recycle size={12} style={{ verticalAlign: "middle", marginRight: 5 }} />
-              THEME 4 · CIRCULAR PARTS MARKETPLACE RESCUE AVAILABLE
+              Circular rescue available
             </div>
             <div style={{ fontSize: 13, color: "var(--ink-primary)" }}>
               <strong>{circularOpt.store_name}</strong> holds 1{" "}
@@ -307,7 +283,7 @@ export function RecommendationCard({
               {whatChanged.new_plan_version})
             </strong>
             {whatChanged.renewed_approval_required && (
-              <span className="badge badge-amber">⚠ Renewed approval required</span>
+              <span className="badge badge-amber"> Renewed approval required</span>
             )}
           </div>
           <div style={{ fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.5 }}>
@@ -334,61 +310,6 @@ export function RecommendationCard({
         </div>
       )}
 
-      {/* Priority 4: "Why this decision?" Solver Evidence Panel */}
-      {decisionEvidence.length > 0 && (
-        <div
-          style={{
-            marginBottom: 14,
-            padding: "11px 14px",
-            borderRadius: 8,
-            background: "var(--bg-subtle)",
-            border: "1px solid var(--border-hairline)",
-          }}
-        >
-          <div className="meta-label" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
-            <FileCheck2 size={13} style={{ color: "var(--accent)" }} />
-            WHY THIS DECISION? (SOLVER CONSTRAINT &amp; INPUT EVIDENCE)
-          </div>
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 8 }}>
-            {decisionEvidence.map((ev, idx) => (
-              <div
-                key={idx}
-                style={{
-                  padding: "8px 10px",
-                  borderRadius: 6,
-                  background: "var(--bg-card)",
-                  border: `1px solid ${
-                    ev.status === "REJECTED"
-                      ? "var(--crimson-border)"
-                      : ev.status === "PASS"
-                      ? "var(--emerald-border)"
-                      : "var(--border-hairline)"
-                  }`,
-                  fontSize: 12,
-                }}
-              >
-                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 3, gap: 6 }}>
-                  <strong style={{ fontSize: 11.5 }}>{ev.title}</strong>
-                  <span
-                    className={
-                      ev.status === "REJECTED"
-                        ? "badge badge-crimson"
-                        : ev.status === "PASS"
-                        ? "badge badge-emerald"
-                        : "badge badge-stone"
-                    }
-                    style={{ fontSize: 9.5 }}
-                  >
-                    {ev.status}
-                  </span>
-                </div>
-                <div style={{ color: "var(--ink-secondary)", lineHeight: 1.4 }}>{ev.statement}</div>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* 4 Key Advisor Question Summary Strip */}
       <div
         className="summary-4-grid"
@@ -401,7 +322,7 @@ export function RecommendationCard({
         }}
       >
         <div>
-          <div className="meta-label">What is blocked?</div>
+          <div className="meta-label">Blocked part</div>
           <div className="meta-val">
             {bayLabel} · {activePart} ({storeStats.localAvail} local)
           </div>
@@ -415,10 +336,10 @@ export function RecommendationCard({
           </div>
         </div>
         <div>
-          <div className="meta-label">Transfer / Est. Net</div>
+          <div className="meta-label">Net capacity impact</div>
           <div className="meta-val">
             {resolution
-              ? `$${Number(resolution.courier_cost_usd || 0).toFixed(0)} / ${money(resolution.net_saved_usd)}`
+              ? money(resolution.net_saved_usd)
               : `$${storeStats.s3.fee} est.`}
           </div>
         </div>
@@ -438,12 +359,25 @@ export function RecommendationCard({
               ? "At risk"
               : resolution?.promise_preserved
               ? resolution.promise_preserved_under_uncertainty
-                ? `✓ Holds (${finishClock} ≤ ${promisedClock})`
+                ? ` Holds (${finishClock} ≤ ${promisedClock})`
                 : `~ Holds (${finishClock}; tight if late)`
-              : `⚠ Escalated (${promisedClock})`}
+              : ` Escalated (${promisedClock})`}
           </div>
         </div>
       </div>
+
+      {decisionEvidence.length > 0 && (
+        <details className="decision-evidence">
+          <summary>Decision evidence &amp; constraint checks · {decisionEvidence.filter(e => e.status === "PASS").length} passed</summary>
+          <div className="evidence-grid">
+            {decisionEvidence.map((ev, idx) => <div key={idx} className="evidence-check">
+              <strong><FileCheck2 size={14} style={{ verticalAlign: "middle", marginRight: 6, color: ev.status === "REJECTED" ? "var(--crimson)" : "var(--emerald)" }} />{ev.title}</strong>
+              <span className={ev.status === "REJECTED" ? "badge badge-crimson" : "badge badge-stone"}>{humanStatus(ev.status)}</span>
+              <p style={{ margin: "7px 0 0", color: "var(--ink-secondary)" }}>{ev.statement}</p>
+            </div>)}
+          </div>
+        </details>
+      )}
 
       {/* Primary Action Buttons */}
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center" }}>
@@ -476,7 +410,7 @@ export function RecommendationCard({
             </button>
             {userRole !== "MANAGER" && (
               <span style={{ fontSize: 11.5, color: "var(--amber)" }}>
-                Signed in as Advisor — server enforces Service Manager approval (&gt;$75). Use Topbar Role Switch to approve.
+                Advisor access — a manager must approve transfers over $75. Switch role from the account menu.
               </span>
             )}
           </>
@@ -505,15 +439,16 @@ export function RecommendationCard({
         )}
 
         {canReplan && (
-          <div style={{ display: "inline-flex", gap: 5, alignItems: "center", flexWrap: "wrap" }}>
+          <div className="disruption-strip"><span className="disruption-label">Test disruption:</span>
             <button
               type="button"
               className="btn"
               disabled={loading}
               onClick={() => onReplanDelay(25)}
+              aria-label="Report +25m delay and replan"
               title="Simulate courier arriving +25m late and compute minimal disruption replan"
             >
-              <Clock size={13} /> Report +25m delay &amp; replan
+              <Clock size={13} /> +25m
             </button>
             {[10, 45].map((mins) => (
               <button
@@ -575,7 +510,7 @@ export function RecommendationCard({
           {altPlans.length > 0 && (
             <>
               <div className="meta-label" style={{ marginBottom: 8 }}>
-                MEANINGFUL RECOVERY STRATEGIES (NOT JUST RAW SUPPLIER QUOTES)
+                Recovery strategies
               </div>
               <div className="alt-plan-grid">
                 {altPlans.map((alt) => (
@@ -616,7 +551,7 @@ export function RecommendationCard({
           )}
 
           <div className="meta-label" style={{ marginBottom: 8 }}>
-            JOINT SUPPLIER + SCHEDULE EVALUATION (FRESHNESS · MARGIN · SUSTAINABILITY · REJECTION REASONS)
+            Supplier and schedule comparison
           </div>
           <div className="table-scroll">
             <table className="data-table">
@@ -660,7 +595,7 @@ export function RecommendationCard({
                     </td>
                     <td>
                       <span className={p.promise_preserved ? "badge badge-emerald" : "badge badge-crimson"}>
-                        {p.promise_preserved ? `✓ Holds (≤ ${p.promised_clock})` : "⚠ Misses"}
+                        {p.promise_preserved ? ` Holds (≤ ${p.promised_clock})` : " Misses"}
                       </span>
                     </td>
                     <td style={{ fontFamily: "var(--font-mono)" }}>
@@ -668,7 +603,7 @@ export function RecommendationCard({
                     </td>
                     <td style={{ fontSize: 12 }}>
                       {p.selected ? (
-                        <span className="badge badge-emerald">✓ Recommended</span>
+                        <span className="badge badge-emerald"> Recommended</span>
                       ) : (
                         <span style={{ color: "var(--ink-muted)" }}>{p.selection_reason || p.infeasible_reason}</span>
                       )}

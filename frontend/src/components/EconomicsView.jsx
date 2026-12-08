@@ -18,6 +18,9 @@ export function EconomicsView({ econ, setEcon, econOutput, dashboard }) {
 
   return (
     <>
+      <div className="card demo-presets"><div><strong>Dealership presets</strong><p className="card-subtitle">Illustrative inputs; every chart updates from the capacity model.</p></div>
+        {[["Small dealership", 8, 145, 1.8], ["Flagship dealership", 20, 165, 2.4], ["Large dealership", 40, 195, 3.2]].map(([name, active_bays, labour_rate, avg_idle_hours]) => <button key={name} className="btn" onClick={() => setEcon({ ...econ, active_bays, labour_rate, avg_idle_hours })}>{name}</button>)}
+      </div>
       {/* Industry Grounding & Commercial Opportunity Strip (NADA, Cox Automotive, Tekion) */}
       <div className="kpi-strip" style={{ marginBottom: 18 }}>
         <div className="kpi-card">
@@ -179,7 +182,7 @@ export function EconomicsView({ econ, setEcon, econOutput, dashboard }) {
 
         <div className="card">
           <div className="card-header">
-            <div className="card-eyebrow">THE MANUAL STOCKOUT CASCADE</div>
+            <div className="card-eyebrow">The manual stockout cascade</div>
             <span className="badge badge-crimson">Legacy Bottleneck</span>
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -211,7 +214,7 @@ export function EconomicsView({ econ, setEcon, econOutput, dashboard }) {
       <div className="split-2">
         <div className="card">
           <div className="card-header">
-            <div className="card-eyebrow">WHY TEKION ARC + APC IS THE IDEAL PLATFORM</div>
+            <div className="card-eyebrow">Why tekion arc + apc is the ideal platform</div>
           </div>
           <div
             style={{
@@ -239,7 +242,7 @@ export function EconomicsView({ econ, setEcon, econOutput, dashboard }) {
 
         <div className="card">
           <div className="card-header">
-            <div className="card-eyebrow">COMMERCIALIZATION &amp; SCALE ROADMAP</div>
+            <div className="card-eyebrow">Commercialization &amp; scale roadmap</div>
           </div>
           <div
             style={{

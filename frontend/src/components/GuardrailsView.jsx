@@ -73,7 +73,7 @@ export function GuardrailsView({
         <div className="card-header">
           <div>
             <div className="card-eyebrow">
-              CONCURRENCY RACE-CONDITION STRESS TEST (2 BAYS VS. LAST 1 UNIT)
+              Concurrency race-condition stress test (2 bays vs. last 1 unit)
             </div>
             <div className="card-subtitle">
               Resets BC-902 @ Sister Store #3 to 1 unit and fires two simultaneous backend threads
@@ -135,7 +135,7 @@ export function GuardrailsView({
       <div className="split-2">
         <div className="card">
           <div className="card-header">
-            <div className="card-eyebrow">ATOMIC INVENTORY LOCKS (10-MIN TTL)</div>
+            <div className="card-eyebrow">Atomic inventory locks (10-min ttl)</div>
             <span className="badge badge-accent">
               {activeLocks.length > 6 ? `Top 6 of ${activeLocks.length}` : `${activeLocks.length} Logged`}
             </span>
@@ -233,7 +233,7 @@ export function GuardrailsView({
 
         <div className="card">
           <div className="card-header">
-            <div className="card-eyebrow">DEAD-LETTER QUEUE &amp; OPS ALERTS</div>
+            <div className="card-eyebrow">Dead-letter queue &amp; ops alerts</div>
             <span className="badge badge-stone">Retry Policy</span>
           </div>
           {(dashboard?.dead_letter_queue || []).length === 0 ? (
@@ -265,7 +265,7 @@ export function GuardrailsView({
         <div className="card-header">
           <div className="card-eyebrow">
             <ShieldCheck size={13} />
-            ISO/IEC 42001 AUDIT TRAIL
+            Iso/iec 42001 audit trail
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {["ALL", "RECOVERED", "ESCALATED"].map((f) => (

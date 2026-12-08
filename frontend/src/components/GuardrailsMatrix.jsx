@@ -5,7 +5,7 @@ export function GuardrailsMatrix({ guardrailScenarios, toneBadgeClass, loading, 
   return (
     <div className="card" style={{ marginBottom: 18 }}>
       <div className="card-header">
-        <div className="card-eyebrow">ENTERPRISE FAILURE HANDLING &amp; GUARDRAIL MATRIX</div>
+        <div className="card-eyebrow">Enterprise failure handling &amp; guardrail matrix</div>
         <span className="badge badge-stone">Live Chaos Injection</span>
       </div>
       <div className="table-scroll">

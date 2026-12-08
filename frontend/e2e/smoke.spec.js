@@ -28,7 +28,7 @@ test("flagship: deadline recovery approval, fulfillment lifecycle, and reload pe
   await resetBackend(page);
   await signInUi(page, "MANAGER", MANAGER_PIN);
 
-  await expect(page.getByRole("heading", { name: /Recovery Workspace · RO #4821/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Protect every pickup promise./i })).toBeVisible();
 
   // 1. Run Deadline recovery demo -> holds at Manager Gate
   await page.getByRole("button", { name: /Deadline recovery demo/i }).click();
@@ -37,7 +37,7 @@ test("flagship: deadline recovery approval, fulfillment lifecycle, and reload pe
 
   // Compare alternatives shows Store #2 misses 13:45 while Store #3 holds with $192.50 gross / +$86.75 net
   await page.getByRole("button", { name: /Compare alternatives/i }).click();
-  await expect(page.getByText(/Misses/i).first()).toBeVisible();
+  await expect(page.getByRole("cell", { name: /Misses/i }).first()).toBeVisible();
 
   // 2. Manager approves $92 transfer
   const approve = page.getByRole("button", { name: /Approve dispatch.*92/i });
@@ -56,15 +56,17 @@ test("flagship: deadline recovery approval, fulfillment lifecycle, and reload pe
   await page.getByRole("button", { name: "Book demo courier" }).click();
   await page.getByRole("button", { name: "Queue demo customer update" }).click();
   await page.getByRole("button", { name: "Simulate delivery receipt" }).click();
-  await expect(page.getByText(/Message reference.*DELIVERED/)).toBeVisible();
+  await page.getByText("Reservation details", { exact: true }).click();
+  await expect(page.getByText(/Message: Delivered/)).toBeVisible();
   await page.getByRole("button", { name: "Mark part delivered" }).click();
   await page.getByRole("button", { name: "Complete repair" }).click();
-  await expect(page.getByText("REPAIR COMPLETED", { exact: true })).toBeVisible();
+  await expect(page.locator(".dispatch-stepper li.done").filter({ hasText: "Part received & repair completed" })).toBeVisible();
 
   // 4. Reload page and verify persisted receipts and session survive
   await page.reload();
-  await expect(page.getByText(/Message reference.*DELIVERED/)).toBeVisible();
-  await expect(page.getByText("REPAIR COMPLETED", { exact: true })).toBeVisible();
+  await page.getByText("Reservation details", { exact: true }).click();
+  await expect(page.getByText(/Message: Delivered/)).toBeVisible();
+  await expect(page.locator(".dispatch-stepper li.done").filter({ hasText: "Part received & repair completed" })).toBeVisible();
 });
 
 test("rejection, duplicate lock, uncertain reservation reconciliation, and navigation", async ({ page }) => {
@@ -76,7 +78,7 @@ test("rejection, duplicate lock, uncertain reservation reconciliation, and navig
   const rejectBtn = page.getByRole("button", { name: /Reject & hold/i });
   await expect(rejectBtn).toBeVisible({ timeout: 15_000 });
   await rejectBtn.click();
-  await expect(page.getByText(/MANAGER_REJECTED_HOLD/i).first()).toBeVisible();
+  await expect(page.getByText(/Manager rejected hold/i).first()).toBeVisible();
 
   // 2. Uncertain reservation -> RECONCILE state -> Diagnostics reconciliation releases hold
   await resetBackend(page);
@@ -84,7 +86,7 @@ test("rejection, duplicate lock, uncertain reservation reconciliation, and navig
   await page.getByRole("button", { name: /Uncertain reservation/i }).click();
   await expect(page.getByText(/Reservation unconfirmed/i).first()).toBeVisible({ timeout: 15_000 });
   await page.getByRole("button", { name: /Manual reconciliation in Diagnostics/i }).click();
-  await expect(page.getByRole("heading", { name: /Diagnostics, Locks & Audit Trail/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Every decision, explained./i })).toBeVisible();
 
   const holdSelect = page.getByLabel("Reservation hold");
   const firstHoldOption = await holdSelect.locator("option").nth(1).getAttribute("value");
@@ -102,21 +104,21 @@ test("rejection, duplicate lock, uncertain reservation reconciliation, and navig
 
   // 4. Other views + Assistant drawer
   await page.getByRole("button", { name: /Shop Floor & Stock/i }).click();
-  await expect(page.getByRole("heading", { name: /Shop Floor & 3-Store Inventory/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /One view of your workshop./i })).toBeVisible();
   await page.getByRole("button", { name: /Capacity Model/i }).click();
-  await expect(page.getByRole("heading", { name: /Capacity Scenario Model/i })).toBeVisible();
+  await expect(page.getByRole("heading", { name: /Understand the capacity opportunity./i })).toBeVisible();
   await page.getByRole("button", { name: /Assistant/i }).click();
   await expect(page.getByRole("dialog", { name: /Service Advisor Assistant/i })).toBeVisible();
-  await page.getByRole("button", { name: /Close Copilot/i }).click();
+  await page.getByRole("button", { name: /Close Service advisor assistant/i }).click();
 
   // 5. Delay-triggered replan on Recovery Workspace shows What changed diff (v1 -> v2)
   await resetBackend(page);
   await page.reload();
   await page.getByRole("button", { name: /Recovery Workspace/i }).click();
   await page.getByRole("button", { name: /Plan recovery/i }).first().click();
-  await expect(page.getByRole("button", { name: /Report \+25m delay & replan/i })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: /Report \+25m delay and replan/i })).toBeVisible({ timeout: 15_000 });
   const replanResp = page.waitForResponse((r) => r.url().includes("/replan"));
-  await page.getByRole("button", { name: /Report \+25m delay & replan/i }).click();
+  await page.getByRole("button", { name: /Report \+25m delay and replan/i }).click();
   expect((await replanResp).ok()).toBeTruthy();
   await expect(page.getByText(/What changed\? \(v1 → v2\)/i)).toBeVisible();
   await expect(page.getByText(/Renewed approval required/i).first()).toBeVisible();
@@ -147,13 +149,16 @@ test("judge additions: evidence panel, beat popcorn, live disruptions, phone com
 
   // 1. Solve Deadline recovery demo -> verify "Why this decision?" evidence panel
   await page.getByRole("button", { name: /Deadline recovery demo/i }).click();
-  await expect(page.getByText(/WHY THIS DECISION\?/i)).toBeVisible({ timeout: 15_000 });
+  await page.getByText(/Decision evidence & constraint checks/i).click();
   await expect(page.getByText(/Misses Promise/i).first()).toBeVisible();
 
   // 2. Beat Popcorn Challenge
+  await page.getByText("Workspace tools", { exact: true }).click();
   await page.getByRole("button", { name: /Beat Popcorn Challenge/i }).click();
   await page.getByRole("button", { name: /Compare vs Popcorn/i }).click();
   await expect(page.getByText(/Result \(POPCORN\)/i)).toBeVisible({ timeout: 15_000 });
+
+  await page.getByRole("button", { name: /Close Beat Popcorn challenge/i }).click();
 
   // 3. Live Disruption Controls (Tech Absent -> cascades; Store Stockout -> reroutes)
   await resetBackend(page);
@@ -187,15 +192,18 @@ test("judge additions: evidence panel, beat popcorn, live disruptions, phone com
   await phonePage.close();
   await page.reload();
   await page.getByRole("button", { name: /Customer Companion Preview/i }).click();
-  await expect(page.getByText(/Phone Confirmed: CONFIRM_ETA/i)).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText(/Phone Confirmed: Pickup time confirmed/i)).toBeVisible({ timeout: 10_000 });
 
   // 5. Custom Dealership CSV Import & Live Solve + Beat Popcorn preserves custom_shortage
+  await page.getByRole("button", { name: /Close Customer portal preview/i }).click();
+  await page.getByText("Workspace tools", { exact: true }).click();
   await page.getByRole("button", { name: /Import Custom CSV/i }).click();
   await page.getByRole("button", { name: /Load Sample Custom EV Dealership CSV/i }).click();
   await page.getByRole("button", { name: /Validate & Solve CSV/i }).click();
   await expect(page.getByText(/Solved RO #9101/i)).toBeVisible({ timeout: 15_000 });
-  await page.getByRole("button", { name: /Close CSV Modal/i }).click();
+  await page.getByRole("button", { name: /Close Import dealership CSV/i }).click();
 
+  await page.getByText("Workspace tools", { exact: true }).click();
   await page.getByRole("button", { name: /Beat Popcorn Challenge/i }).click();
   const customChallengeReq = page.waitForRequest((req) => req.url().includes("/api/challenge/compare") && req.method() === "POST");
   await page.getByRole("button", { name: /Compare vs Popcorn/i }).click();
@@ -205,10 +213,66 @@ test("judge additions: evidence panel, beat popcorn, live disruptions, phone com
   expect(reqBody.sandbox_id).toBeTruthy();
   await expect(page.getByText(/Holds 13:30/i)).toBeVisible({ timeout: 15_000 });
 
+  await page.getByRole("button", { name: /Close Beat Popcorn challenge/i }).click();
+
   // 6. Complete customer journey on imported CSV (SMS ack + demo courier dispatch) with zero console errors
   await page.getByRole("button", { name: /Simulate Customer Reply/i }).click();
   await expect(page.getByText(/Simulated reply recorded/i).first()).toBeVisible({ timeout: 10_000 });
   await page.getByRole("button", { name: /Book demo courier/i }).click();
-  await expect(page.getByText(/Courier reference/i).first()).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByText("Courier dispatched", { exact: true })).toBeVisible({ timeout: 10_000 });
   expect(browserErrors).toEqual([]);
+});
+
+
+test("showcase: additive data and section launchers work for manager and advisor", async ({ page }) => {
+  await resetBackend(page);
+  await signInUi(page, "MANAGER", MANAGER_PIN);
+  await page.getByRole("button", { name: "Judge demo guide", exact: true }).click();
+  const loaded = page.waitForResponse(r => r.url().endsWith("/api/demo/showcase"));
+  await page.getByRole("button", { name: "Load showcase data", exact: true }).click();
+  expect((await loaded).ok()).toBeTruthy();
+  await expect(page.getByText("Showcase dataset loaded", { exact: true })).toBeVisible();
+  const repeated = page.waitForResponse(r => r.url().endsWith("/api/demo/showcase"));
+  await page.getByRole("button", { name: "Load showcase data", exact: true }).click();
+  expect(Object.values((await (await repeated).json()).added)).toEqual([0, 0, 0, 0]);
+  await page.getByRole("button", { name: "Close Judge demo guide", exact: true }).click();
+  const advisorAuth = await page.request.post("/api/auth/session", { data: { role: "ADVISOR", pin: ADVISOR_PIN } });
+  const advisorToken = (await advisorAuth.json()).access_token;
+  const denied = await page.request.post("/api/demo/showcase", { headers: { Authorization: `Bearer ${advisorToken}` } });
+  expect(denied.status()).toBe(403);
+
+  for (const role of ["MANAGER", "ADVISOR"]) {
+    if (role === "ADVISOR") {
+      await page.getByText("Manager", { exact: true }).click();
+      await page.getByRole("button", { name: "Sign out", exact: true }).click();
+      await signInUi(page, role, ADVISOR_PIN);
+    }
+    await page.getByRole("button", { name: "Judge demo guide", exact: true }).click();
+    await page.getByRole("button", { name: "Explore Shop floor and stock", exact: true }).click();
+    const tiles = page.locator(".bay-tile");
+    await expect(tiles).toHaveCount(20);
+    for (let i = 0; i < 20; i++) {
+      await tiles.nth(i).click();
+      await expect(tiles.nth(i)).toHaveAttribute("aria-pressed", "true");
+    }
+    await expect(page.getByText(/Synthetic showcase work order/)).toBeVisible();
+    await page.getByRole("button", { name: /Capacity model/i }).click();
+    await page.getByRole("button", { name: "Small dealership", exact: true }).click();
+    await expect(page.getByText(/12-MONTH CAPACITY SCENARIO \(8 BAYS\)/i)).toBeVisible();
+    await page.getByRole("button", { name: "Large dealership", exact: true }).click();
+    await expect(page.getByText(/12-MONTH CAPACITY SCENARIO \(40 BAYS\)/i)).toBeVisible();
+    await page.getByRole("button", { name: /Diagnostics/i }).first().click();
+    await expect(page.getByText(/Synthetic history:/).first()).toBeVisible();
+    await expect(page.getByText("synthetic_showcase_history").first()).toBeVisible();
+    await page.getByRole("button", { name: "Judge demo guide", exact: true }).click();
+    await page.getByRole("button", { name: "Explore Tekion APC contracts", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "Tekion APC contracts", exact: true })).toBeVisible();
+    await expect(page.getByText("Loading Tekion APC schema contracts...")).toHaveCount(0);
+    await page.getByRole("button", { name: "Close Tekion APC contracts", exact: true }).click();
+    await page.getByRole("button", { name: "Judge demo guide", exact: true }).click();
+    await page.getByRole("button", { name: "Explore Custom shortage lab", exact: true }).click();
+    await page.getByRole("button", { name: "Use demo Audi VIN", exact: true }).click();
+    await expect(page.getByLabel("VIN (vPIC + NHTSA Recalls)")).toHaveValue("WA1VAAF77RD018421");
+    await page.getByRole("button", { name: "Close Custom shortage lab", exact: true }).click();
+  }
 });

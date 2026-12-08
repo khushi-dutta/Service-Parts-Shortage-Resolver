@@ -1,7 +1,9 @@
+import { DecisionInspector } from "./DecisionInspector";
 import React, { useMemo, useState } from "react";
 import { CheckCircle2, Download, ShieldCheck, Zap } from "lucide-react";
 import { apiJson } from "../api/client";
 import { AuditTelemetryCharts, NetRecoveryWaterfallChart, SourcingTradeoffChart } from "./Charts";
+import { TekionEvidence } from "./TekionEvidence";
 import { GuardrailsMatrix } from "./GuardrailsMatrix";
 import { SourcingNetworkMap } from "./SourcingNetworkMap";
 
@@ -77,6 +79,8 @@ export function DiagnosticsView({
 
   return (
     <>
+      <DecisionInspector resolution={resolution} />
+      <TekionEvidence />
       {/* Concise Shortage Analytics Summary */}
       {dashboard?.shortage_analytics && (
         <div className="kpi-strip" style={{ marginBottom: 18 }}>
@@ -104,7 +108,7 @@ export function DiagnosticsView({
         <div className="card" style={{ marginBottom: 18 }}>
           <div className="card-header">
             <div>
-              <div className="card-eyebrow">THEME 2 · CROSS-STORE PARTS BENCHMARKING &amp; REBALANCING</div>
+              <div className="card-eyebrow">Theme 2 · cross-store parts benchmarking &amp; rebalancing</div>
               <div className="card-subtitle">
                 {dashboard.cross_store_benchmarking.dataset_label}
               </div>
@@ -162,7 +166,7 @@ export function DiagnosticsView({
             </table>
           </div>
 
-          <div className="meta-label" style={{ marginBottom: 6 }}>TOP CHRONIC STOCKOUT SKUS</div>
+          <div className="meta-label" style={{ marginBottom: 6 }}>Top chronic stockout skus</div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {(dashboard.cross_store_benchmarking.sku_hotspots || []).slice(0, 3).map((sku) => (
               <div
@@ -200,7 +204,7 @@ export function DiagnosticsView({
 
         <div className="card">
           <div className="card-header">
-            <div className="card-eyebrow">WORKFLOW &amp; CP-SAT SOLVER TELEMETRY</div>
+            <div className="card-eyebrow">Workflow &amp; cp-sat solver telemetry</div>
             <span className={resolution ? "badge badge-emerald" : "badge badge-stone"}>
               {resolution
                 ? `${resolution.steps?.length || 0} Nodes · ${resolution.solver_telemetry?.status || "DONE"}`
@@ -274,7 +278,7 @@ export function DiagnosticsView({
         <div className="card">
           <div className="card-header">
             <div>
-              <div className="card-eyebrow">ESTIMATED CAPACITY VALUE WATERFALL</div>
+              <div className="card-eyebrow">Estimated capacity value waterfall</div>
               <div className="card-subtitle">Backfill during transit minus courier and staging estimates</div>
             </div>
           </div>
@@ -294,7 +298,7 @@ export function DiagnosticsView({
         <div className="card">
           <div className="card-header">
             <div>
-              <div className="card-eyebrow">SISTER-STORE COST VS. $75 APPROVAL GATE</div>
+              <div className="card-eyebrow">Sister-store cost vs. $75 approval gate</div>
               <div className="card-subtitle">Supplier options ranked by schedule feasibility and ETA</div>
             </div>
           </div>
@@ -306,7 +310,8 @@ export function DiagnosticsView({
       <section className="card" style={{ marginBottom: 18 }}>
         <div className="card-header">
           <div>
-            <div className="card-eyebrow">RESOLVE AN UNCERTAIN RESERVATION</div>
+            <div className="card-eyebrow">Resolve an uncertain reservation</div>
+            {role !== "MANAGER" && <p>Advisor view: collect provider evidence, then ask a manager to authorize reconciliation.</p>}
             <div className="card-subtitle">
               Check the DMS/provider using the operation/lock ID. Record the provider reference and evidence before confirming or releasing the hold.
             </div>
@@ -381,7 +386,7 @@ export function DiagnosticsView({
       <div className="card" style={{ marginBottom: 18 }}>
         <div className="card-header">
           <div>
-            <div className="card-eyebrow">CONCURRENCY RACE-CONDITION STRESS TEST (2 BAYS VS. LAST 1 UNIT)</div>
+            <div className="card-eyebrow">Concurrency race-condition stress test (2 bays vs. last 1 unit)</div>
             <div className="card-subtitle">
               Resets BC-902 @ Sister Store #3 to 1 unit and fires two simultaneous backend threads competing under transactional row locking.
             </div>
@@ -427,7 +432,7 @@ export function DiagnosticsView({
       <div className="split-2">
         <div className="card">
           <div className="card-header">
-            <div className="card-eyebrow">ATOMIC INVENTORY LOCKS (10-MIN TTL)</div>
+            <div className="card-eyebrow">Atomic inventory locks (10-min ttl)</div>
             <span className="badge badge-accent">
               {activeLocks.length > 6 ? `Top 6 of ${activeLocks.length}` : `${activeLocks.length} Logged`}
             </span>
@@ -501,7 +506,7 @@ export function DiagnosticsView({
 
         <div className="card">
           <div className="card-header">
-            <div className="card-eyebrow">DEAD-LETTER QUEUE &amp; OPS ALERTS</div>
+            <div className="card-eyebrow">Dead-letter queue &amp; ops alerts</div>
             <span className="badge badge-stone">Retry Policy</span>
           </div>
           {(dashboard?.dead_letter_queue || []).length === 0 ? (
@@ -528,7 +533,7 @@ export function DiagnosticsView({
         <div className="card-header">
           <div className="card-eyebrow">
             <ShieldCheck size={13} />
-            PERSISTED AUDIT TRAIL (SHA-256 CHAIN)
+            Persisted audit trail (sha-256 chain)
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
             {["ALL", "RECOVERED", "ESCALATED"].map((f) => (

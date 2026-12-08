@@ -62,3 +62,20 @@
    - Today, Popcorn runs against a seeded SQLite DMS model and an authentic HTTP Local Provider Simulator (`sandbox_provider.py` with OAuth2/Idempotency-Key patterns) plus documented Tekion APC/ARC JSON contracts (`GET /api/apc/contracts`, `evaluation/tekion_integration_map.md`). **No live Tekion production credentials or endpoints are connected yet**; connecting them requires only Tekion APC partner sandbox credentials via `ARC_API_BASE_URL`.
 6. **What would a real dealership pilot measure?**
    - In a 30-day single-store + 3-rooftop pilot, Popcorn would measure: (a) **bay idle minutes recovered** vs baseline wait-and-resume, (b) **same-day customer promise attainment (%)**, (c) **inbound advisor status-check calls deflected** via Phone Companion, (d) **advisor task completion time & override rate**, and (e) **realized net labor & parts margin** net of actual courier spend.
+
+
+## Evidence slide — From digital service workflows to disruption recovery
+
+**Published customer context:** Tekion’s May 9, 2024 Stevens Creek Volkswagen story describes online scheduling, mobile check-in, and direct technician–advisor communication.
+
+**Popcorn’s proposed extension:** When a missing part threatens pickup, jointly evaluate parts sourcing and workshop schedules, explain the recovery plan, and keep the customer informed.
+
+**Evidence boundary:** The customer story motivates the workflow; it is not a Popcorn pilot, endorsement, or measured Popcorn result. Tekion production integration remains a proposal with local simulator contracts.
+
+Source: [Tekion — Stevens Creek Volkswagen](https://tekion.com/testimonials/scvw-tekion-dealer-management-system-review), published May 9, 2024; reviewed December 8, 2026.
+
+**Speaker note:** “Tekion’s published customer story shows the value of connected service workflows. Our prototype explores recovery when a missing part threatens the pickup promise.” Open Diagnostics to show the sourced connection card.
+
+**NHTSA evidence:** In Custom Scenario, decode a VIN to see identity and recall provenance separately, lookup timestamps, model-level campaign counts, and campaign source links. Model-level campaigns do not establish outstanding recalls for an individual VIN. Demo fallback data is explicitly marked and never reported as a live zero-recall result.
+
+Sources: [NHTSA recall lookup scope](https://www.nhtsa.gov/recalls), [NHTSA datasets and APIs](https://www.nhtsa.gov/nhtsa-datasets-and-apis).

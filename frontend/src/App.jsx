@@ -1,7 +1,9 @@
+import { DemoGuide } from "./components/DemoGuide";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, Bot, CheckCircle2, LogOut, Play, RefreshCw } from "lucide-react";
 import { apiJson } from "./api/client";
 import { AuthGate } from "./components/AuthGate";
+import { WorkspaceMenu } from "./components/WorkspaceMenu";
 import { CommandRail } from "./components/CommandRail";
 import { ConsoleView } from "./components/ConsoleView";
 import { CopilotDrawer } from "./components/CopilotDrawer";
@@ -34,7 +36,8 @@ function createThreadId() {
 }
 
 export default function App() {
-  const [theme, setTheme] = useState("obsidian");
+  const [theme, setTheme] = useState("light");
+  const [challengeOpen, setChallengeOpen] = useState(false);
   const [activeView, setActiveView] = useState("console");
 
   const [sessionToken, setSessionToken] = useState(() => {
@@ -54,6 +57,8 @@ export default function App() {
   const [authError, setAuthError] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
 
+  const [demoGuideOpen, setDemoGuideOpen] = useState(false);
+  const [demoTool, setDemoTool] = useState(null);
   const [dashboard, setDashboard] = useState(null);
   const [scenarioCatalog, setScenarioCatalog] = useState([]);
   const [resolution, setResolution] = useState(() => {
@@ -222,7 +227,7 @@ export default function App() {
       setFetchedAt(Date.now());
       expiredSyncRef.current = false;
       const bay4 = data.bays?.find((b) => b.bay_number === 4);
-      if (bay4) setSelectedBayDetail((prev) => prev || bay4);
+      if (bay4) setSelectedBayDetail((prev) => data.bays.find((bay) => bay.id === prev?.id) || bay4);
     } catch (err) {
       if (err.status === 401) {
         setSessionToken(null);
@@ -447,6 +452,29 @@ export default function App() {
       setErrorMsg(err.message || "SMS acknowledgement failed");
     }
   }, [fetchDashboard, resolution, selectedRo, sessionToken, showToast, userRole]);
+
+  const loadShowcase = async () => {
+    setLoading(true);
+    try {
+      const data = await apiJson("/api/demo/showcase", { method: "POST", token: sessionToken, role: userRole });
+      await fetchDashboard();
+      showToast("Showcase ready", data.message);
+    } catch (error) { showToast("Could not load showcase", error.message, "crimson"); }
+    finally { setLoading(false); }
+  };
+
+  const launchDemo = (kind, value) => {
+    setDemoGuideOpen(false);
+    if (kind === "view") { setActiveView(value); return; }
+    if (kind === "assistant") { setCopilotOpen(true); return; }
+    setActiveView("console");
+    if (kind === "scenario") { setSelectedRo("RO #4821"); runScenario(value, "RO #4821"); }
+    if (kind === "tool") {
+      if (value === "custom") setCustomOpen(true);
+      if (value === "challenge") setChallengeOpen(true);
+      if (value === "csv" || value === "apc") setDemoTool({ name: value, id: Date.now() });
+    }
+  };
 
   const handleReset = useCallback(async () => {
     setLoading(true);
@@ -753,47 +781,35 @@ export default function App() {
 
   return (
     <div className="app-shell">
-      <CommandRail
-        activeView={activeView}
-        setActiveView={setActiveView}
-        resolution={resolution}
-        dashboard={dashboard}
-        pendingApprovals={pendingApprovals}
-        econOutput={econOutput}
-        fixedOps={fixedOps}
-        theme={theme}
-        setTheme={setTheme}
-      />
-
-      <div className="app-main">
-        <header className="topbar">
-          <div className="topbar-title-wrap">
-            <div className="topbar-kicker">
-              <span className="pulse-dot" />
-              <span>
-                {integrationModeLabel(dashboard?.integration_mode || resolution?.integration_mode)} ·{" "}
-                {sseConnected ? "LIVE UPDATES" : "SYNC"} · ROLE: {userRole} ·{" "}
-                {dashboard?.store_timezone || "America/Los_Angeles"} (
-                {timezoneAbbrev(dashboard?.store_timezone || "America/Los_Angeles")})
-              </span>
-            </div>
-            <h1 className="topbar-title">
-              {activeView === "console" && `Recovery Workspace · ${selectedRo}`}
-              {activeView === "floor" && "Shop Floor & 3-Store Inventory"}
-              {activeView === "economics" && "Capacity Scenario Model"}
-              {activeView === "diagnostics" && "Diagnostics, Locks & Audit Trail"}
-            </h1>
+      <header className="topbar">
+        <div className="header-brand"><div className="brand-mark"><span>P</span></div><div><strong>Popcorn</strong><span className="brand-context">For Tekion ARC</span></div></div>
+        <CommandRail activeView={activeView} setActiveView={setActiveView} dashboard={dashboard} pendingApprovals={pendingApprovals} />
+        <div className="header-utilities">
+          <div className="health-pill" title={`Bay utilization ${fixedOps.bay_utilization_pct}%; technician efficiency ${fixedOps.tech_efficiency_pct}%; risk ${fixedOps.csi_risk_score}`}>
+            <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="none" stroke="var(--border-hairline)" strokeWidth="2" /><circle cx="12" cy="12" r="9" fill="none" stroke="var(--brand-primary)" strokeWidth="2" strokeDasharray={`${Math.min(100, fixedOps.bay_utilization_pct) * 0.5655} 56.55`} transform="rotate(-90 12 12)" /></svg>
+            <span>Bay {fixedOps.bay_utilization_pct}%</span><span className="health-extra">Tech {fixedOps.tech_efficiency_pct}%</span>
           </div>
-
-          <div className="topbar-actions">
-            <button className="btn" onClick={() => setCopilotOpen(true)}>
-              <Bot size={14} style={{ color: "var(--accent)" }} /> Assistant
-            </button>
-
+          <button className="btn btn-ghost" onClick={() => setCopilotOpen(true)}><Bot size={16} /><span>Assistant</span></button>
+          <WorkspaceMenu label={userRole === "MANAGER" ? "Manager" : "Advisor"}>
+            <div className="menu-caption">Workspace settings</div>
+            <button onClick={handleSwitchDemoRole} disabled={loading}>Switch to {userRole === "MANAGER" ? "advisor" : "manager"}</button>
+            <button onClick={() => setTheme(theme === "light" ? "dark" : "light")}>{theme === "light" ? "Obsidian dark" : "Porcelain light"}</button>
+            <button onClick={() => { setActiveView("console"); setChallengeOpen(!challengeOpen); }}>Beat Popcorn challenge</button>
+            <button onClick={handleSignOut}><LogOut size={16} /> Sign out</button>
+          </WorkspaceMenu>
+        </div>
+      </header>
+      <div className="app-main">
+        <div className="page-heading"><div><div className="page-eyebrow">Fixed-ops recovery desk</div><h1>{activeView === "console" ? "Protect every pickup promise." : activeView === "floor" ? "One view of your workshop." : activeView === "economics" ? "Understand the capacity opportunity." : "Every decision, explained."}</h1></div>
+          <span className="environment-label"><span className="pulse-dot" />{integrationModeLabel(dashboard?.integration_mode || resolution?.integration_mode)} · {sseConnected ? "Live updates" : "Syncing"}</span>
+        </div>
+        <div className="workspace-toolbar">
+          <div className="toolbar-actions">
+            <button className="btn" onClick={() => setDemoGuideOpen(true)}>Judge demo guide</button>
             <select
               className="select-input"
               value={selectedRo}
-              onChange={(e) => setSelectedRo(e.target.value)}
+              onChange={(e) => { setSelectedRo(e.target.value); setResolution(null); setSmsConfirmed(false); }}
               aria-label="Select Repair Order"
             >
               {(dashboard?.repair_orders || []).filter((r) => r.status !== "QUEUED").length > 0 ? (
@@ -832,21 +848,9 @@ export default function App() {
               </button>
             )}
 
-            <button
-              className="btn btn-ghost"
-              disabled={loading}
-              onClick={handleSwitchDemoRole}
-              title="Switch between Manager and Advisor JWT sessions"
-            >
-              Role: {userRole}
-            </button>
-
-            <button className="btn btn-ghost" onClick={handleSignOut} title="Sign out">
-              <LogOut size={13} /> Sign out
-            </button>
           </div>
-        </header>
-
+          {resolution && <button className="solver-link" onClick={() => setActiveView("diagnostics")}>Solved in {resolution.decision_latency_display} · {resolution.run_id}</button>}
+        </div>
         <div className="workspace-pad">
           {errorMsg && (
             <div className="card-crimson" style={{ marginBottom: 16, fontSize: 13 }}>
@@ -854,15 +858,14 @@ export default function App() {
             </div>
           )}
 
-          <p className="card-subtitle" role="note" style={{ marginBottom: 14 }}>
-            Constraint optimization with a persisted approval workflow and an optional AI assistant.{" "}
-            Mode:{" "}
-            <strong>{integrationModeLabel(dashboard?.integration_mode || resolution?.integration_mode)}</strong>.{" "}
-            Schedules are proposals; capacity values are estimates, not realized profit.
-          </p>
+          {demoGuideOpen && <DemoGuide role={userRole} dashboard={dashboard} loading={loading} onClose={() => setDemoGuideOpen(false)} onLoad={loadShowcase} onLaunch={launchDemo} />}
+          {dashboard?.demo_showcase_loaded && <p className="demo-provenance">Synthetic showcase active: historical charts and alerts include labeled demo fixtures.</p>}
+          <p className="workspace-note" role="note">Schedules are proposals. Capacity values are estimates, not realized profit.</p>
 
           {activeView === "console" && (
-            <ConsoleView
+            <ConsoleView demoTool={demoTool} onDemoToolHandled={() => setDemoTool(null)}
+              challengeOpen={challengeOpen}
+              setChallengeOpen={setChallengeOpen}
               resolution={resolution}
               dashboard={dashboard}
               selectedRo={selectedRo}

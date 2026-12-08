@@ -1,3 +1,4 @@
+import { Overlay } from "./Overlay";
 import React, { useEffect, useRef, useState } from "react";
 import { Bot, Cpu, MessagesSquare, Mic, MicOff, Play, Send, X } from "lucide-react";
 
@@ -90,32 +91,7 @@ export function CopilotDrawer({
   const userTurns = copilotMessages.filter((m) => m.role === "user").length;
 
   return (
-    <div className="drawer-backdrop" onClick={() => setCopilotOpen(false)}>
-      <div
-        className="copilot-drawer"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="copilot-drawer-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="card-header" style={{ marginBottom: 8 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <Bot size={18} style={{ color: "var(--accent)" }} />
-            <strong id="copilot-drawer-title">Service Advisor Assistant</strong>
-            <span className="badge badge-stone" style={{ textTransform: "none" }}>
-              <MessagesSquare size={10} />
-              {userTurns > 1 ? `Multi-Turn (${userTurns})` : "Voice & Text Grounded AI"}
-            </span>
-          </div>
-          <button
-            className="btn btn-sm"
-            aria-label="Close Copilot"
-            onClick={() => setCopilotOpen(false)}
-          >
-            <X size={14} />
-          </button>
-        </div>
-
+    <Overlay title="Service advisor assistant" drawer onClose={() => setCopilotOpen(false)}>
         <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
           {COPILOT_PROMPTS.map((p) => (
             <button
@@ -164,7 +140,7 @@ export function CopilotDrawer({
                     )}
                     {hasCpSatReschedule && (
                       <span className="badge badge-emerald">
-                        <Cpu size={10} /> CP-SAT Reschedule ✓
+                        <Cpu size={10} /> CP-SAT Reschedule
                       </span>
                     )}
                     {(m.toolsInvoked || []).map((t, ti) => (
@@ -258,7 +234,6 @@ export function CopilotDrawer({
             <Send size={14} />
           </button>
         </form>
-      </div>
-    </div>
+    </Overlay>
   );
 }

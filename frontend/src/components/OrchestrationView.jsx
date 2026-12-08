@@ -18,31 +18,7 @@ export function OrchestrationView({
 }) {
   return (
     <>
-      <div className="split-2">
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <div className="card-eyebrow">20-BAY CAPACITY DISTRIBUTION</div>
-              <div className="card-subtitle">Current service bay status across the shop</div>
-            </div>
-            <span className="badge badge-emerald">Shop Floor</span>
-          </div>
-          <BayFloorDonutChart bays={dashboard?.bays || []} />
-        </div>
-
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <div className="card-eyebrow">NETWORK PART AVAILABILITY</div>
-              <div className="card-subtitle">Available stock vs. held units and stale cache counts</div>
-            </div>
-            <span className="badge badge-accent">3 Stores</span>
-          </div>
-          <InventoryStockChart inventory={dashboard?.inventory || []} />
-        </div>
-      </div>
-
-      <BayFloorGrid
+      <BayFloorGrid repairOrders={dashboard?.repair_orders || []}
         bayFilter={bayFilter}
         setBayFilter={setBayFilter}
         filteredBays={filteredBays}
@@ -54,12 +30,37 @@ export function OrchestrationView({
         setCustomForm={setCustomForm}
         setCustomOpen={setCustomOpen}
       />
+      <div className="split-2">
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <div className="card-eyebrow">20-bay capacity distribution</div>
+              <div className="card-subtitle">Current service bay status across the shop</div>
+            </div>
+            <span className="badge badge-emerald">Shop Floor</span>
+          </div>
+          <BayFloorDonutChart bays={dashboard?.bays || []} />
+        </div>
+
+        <div className="card">
+          <div className="card-header">
+            <div>
+              <div className="card-eyebrow">Network part availability</div>
+              <div className="card-subtitle">Available stock vs. held units and stale cache counts</div>
+            </div>
+            <span className="badge badge-accent">3 Stores</span>
+          </div>
+          <InventoryStockChart inventory={dashboard?.inventory || []} />
+        </div>
+      </div>
+
+
 
       <div className="card">
         <div className="card-header">
           <div className="card-eyebrow">
             <Database size={13} />
-            3-STORE NETWORK INVENTORY MATRIX
+            3-store network inventory matrix
           </div>
         </div>
         <div className="table-scroll">
@@ -83,7 +84,7 @@ export function OrchestrationView({
                     {inv.part_name}{" "}
                     {inv.safety_critical && (
                       <span className="badge badge-crimson" style={{ marginLeft: 6 }}>
-                        SAFETY
+                        Safety
                       </span>
                     )}
                   </td>

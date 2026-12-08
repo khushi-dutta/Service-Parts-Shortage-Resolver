@@ -408,5 +408,8 @@ def test_vpic_includes_recall_metadata_for_seeded_vin(monkeypatch) -> None:
     info = decode_vin_nhtsa("WP1AB2A56SLB44840")
     assert info["vehicle_identity_only"] is True
     assert info["fitment_verified"] is False
-    assert info["open_recalls_count"] == 1
-    assert info["safety_escalation_recommended"] is True
+    assert info["open_recalls_count"] is None
+    assert info["potential_campaigns_count"] is None
+    assert info["recall_status"] == "demo_fallback"
+    assert info["recalls_preview"][0]["is_demo"] is True
+    assert info["safety_escalation_recommended"] is False

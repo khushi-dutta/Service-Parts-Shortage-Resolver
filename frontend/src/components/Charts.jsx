@@ -311,7 +311,7 @@ export function SourcingTradeoffChart({ resolution, dashboard, activePart = "BC-
           fontWeight="700"
           fontFamily="var(--font-mono)"
         >
-          $75 MGR GATE
+          $75 mgr gate
         </text>
 
         {options.slice(0, 3).map((opt, idx) => {
@@ -495,7 +495,7 @@ export function BayFloorDonutChart({ bays = [] }) {
           fontSize="9.5"
           fontFamily="var(--font-mono)"
         >
-          UTILIZED
+          Utilized
         </text>
       </svg>
 
@@ -650,7 +650,7 @@ export function AuditTelemetryCharts({ auditLogs = [] }) {
       <div className="card">
         <div className="card-header">
           <div>
-            <div className="card-eyebrow">SOLVER DECISION LATENCY (MS)</div>
+            <div className="card-eyebrow">Solver decision latency (ms)</div>
             <div className="card-subtitle">Execution time across recent pipeline runs (SLA &lt; 2,000 ms)</div>
           </div>
           <span className="badge badge-emerald">Sub-Second Target</span>
@@ -753,7 +753,7 @@ export function AuditTelemetryCharts({ auditLogs = [] }) {
       <div className="card">
         <div className="card-header">
           <div>
-            <div className="card-eyebrow">CUMULATIVE ESTIMATED NET CAPACITY ($)</div>
+            <div className="card-eyebrow">Cumulative estimated net capacity ($)</div>
             <div className="card-subtitle">Running modeled capacity estimate across audited runs</div>
           </div>
           <span className="badge badge-accent">

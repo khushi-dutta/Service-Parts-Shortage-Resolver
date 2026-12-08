@@ -92,6 +92,7 @@ from .security import (
     verify_manager_auth,
 )
 from .seed import seed_database
+from .showcase import load_showcase
 from .solver import warmup_solver
 from .vpic_client import decode_vin_nhtsa
 
@@ -474,6 +475,7 @@ def get_dashboard(
 
     return {
         "integration_mode": get_integration_mode(),
+        "demo_showcase_loaded": any(a.scenario_type == "synthetic_showcase_history" for a in all_audits),
         "tenant_id": tenant_id,
         "store_id": store_id,
         "store_timezone": store_tz,
@@ -1586,6 +1588,16 @@ async def stream_events(request: Request):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@app.post("/api/demo/showcase")
+def load_demo_showcase(request: Request, db: Session = Depends(get_db), _: str = Depends(_require_manager_role)) -> Dict[str, Any]:
+    tenant_id, _ = _scope_from_request(request)
+    if get_integration_mode() == "live" or tenant_id != "TENANT-DEMO":
+        raise HTTPException(status_code=403, detail="Showcase fixtures are only available in the demo tenant outside live mode.")
+    result = load_showcase(db)
+    event_bus.publish("SHOWCASE_LOADED", result)
+    return result
 
 
 @app.post("/api/reset")

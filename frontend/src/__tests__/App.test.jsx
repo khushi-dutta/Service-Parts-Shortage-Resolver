@@ -277,7 +277,7 @@ describe("Advisor Recovery Workspace, Auth Gate, Manager Gate & Dynamic Gantt", 
     await user.click(screen.getByRole("button", { name: /Sign in/i }));
 
     await waitFor(() => {
-      expect(screen.getByText(/Recovery Workspace · RO #4821/i)).toBeInTheDocument();
+      expect(screen.getByText(/Protect every pickup promise./i)).toBeInTheDocument();
     });
     expect(screen.getByText(/Sister Store #3 \(Tri-Valley\)/i)).toBeInTheDocument();
 
@@ -287,16 +287,17 @@ describe("Advisor Recovery Workspace, Auth Gate, Manager Gate & Dynamic Gantt", 
     await user.click(approveBtn);
 
     await waitFor(() => {
-      expect(screen.getByText(/MANAGER_APPROVED_DISPATCH/i)).toBeInTheDocument();
+      expect(screen.getByText(/Approved for dispatch/i)).toBeInTheDocument();
     });
     const approveCall = recordedCalls.find((c) => c.url === "/api/locks/LOCK-TEST-75/approve");
     expect(approveCall.headers.Authorization).toBe("Bearer jwt-manager-4090");
 
     // 3. Toggle Compare alternatives table
     await user.click(screen.getByRole("button", { name: /Compare alternatives/i }));
-    expect(screen.getByText(/JOINT SUPPLIER \+ SCHEDULE EVALUATION/i)).toBeInTheDocument();
+    expect(screen.getByText(/Supplier and schedule comparison/i)).toBeInTheDocument();
 
     // 4. Open Custom Shortage Lab, submit 90m ETA, verify dynamic Gantt
+    await user.click(screen.getByText("Workspace tools"));
     await user.click(screen.getByRole("button", { name: /Custom Shortage Lab/i }));
     const etaInput = screen.getByLabelText(/ETA \(min\)/i);
     await user.clear(etaInput);
@@ -309,7 +310,7 @@ describe("Advisor Recovery Workspace, Auth Gate, Manager Gate & Dynamic Gantt", 
     const courierWaitSeg = screen.getByText(/COURIER WAIT \(60m\)/i);
     expect(courierWaitSeg.style.width).toBe("25%");
     const completedSeg = container.querySelector(".gantt-seg.seg-emerald:last-child");
-    expect(completedSeg.textContent).toContain("#4821 PROJECTED");
+    expect(completedSeg.textContent).toContain("#4821 projected");
     expect(completedSeg.style.width).toBe("62.5%");
   }, 15000);
 });
