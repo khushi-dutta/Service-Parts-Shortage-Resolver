@@ -1886,6 +1886,10 @@ def fulfillment_transition(
         return _handle_fulfillment_action(lock_id, action, target_db, tenant_id=tenant_id)
 
 
+from .operations import router as operations_router
+app.include_router(operations_router)
+
+
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"
 if FRONTEND_DIST.exists():
     resolved_dist = FRONTEND_DIST.resolve()

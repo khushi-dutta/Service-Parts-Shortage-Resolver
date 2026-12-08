@@ -59,6 +59,13 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class OperationsWorkspace(Base):
+    __tablename__ = "operations_workspaces"
+    scope = Column(String(160), primary_key=True)
+    payload = Column(Text, nullable=False, default="{}")
+    version = Column(Integer, nullable=False, default=0)
+
+
 class Store(Base):
     __tablename__ = "stores"
 

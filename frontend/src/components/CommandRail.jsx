@@ -1,10 +1,13 @@
 import React from "react";
-import { Activity, ShieldCheck, TrendingUp, Wrench } from "lucide-react";
+import { Activity, CalendarDays, FileScan, Mic, ShieldCheck, TrendingUp, Wrench } from "lucide-react";
 
 export function CommandRail({ activeView, setActiveView, dashboard, pendingApprovals }) {
   const tabs = [
     ["console", "Recovery workspace", Activity],
     ["floor", "Shop floor & stock", Wrench],
+    ["appointments", "Appointments", CalendarDays],
+    ["documents", "Document OCR", FileScan],
+    ["lot", "Lot walk", Mic],
     ["economics", "Capacity model", TrendingUp],
     ["diagnostics", "Diagnostics", ShieldCheck],
   ];

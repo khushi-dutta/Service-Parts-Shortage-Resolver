@@ -25,3 +25,7 @@ frontend/playwright-report/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Generated local OCR runtime
+frontend/public/ocr/
+backend/*server*.log

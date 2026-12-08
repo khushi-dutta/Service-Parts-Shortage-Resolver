@@ -33,7 +33,8 @@
 3. **Slide 3 — Architecture:** `OR-Tools CP-SAT` + `LangGraph SqliteSaver` 8-state gate + SHA-256 audit chain + Circular/EV CO₂e + Phone Companion + Tekion APC Contracts.
 4. **Slide 4 — Live Scenario (`RO #4821`):** Routine (`+$78.25` est. net) vs Deadline (`13:45 PT` promise: rejects `$29` Store #2, picks `$92` Store #3 -> `$192.50` gross / `+$86.75` est. net).
 5. **Slide 5 — Guardrails & Recovery:** `>$75` Manager Gate, live disruptions (`+25m` delay, `Tech Absent`, `Store Stockout`) with `What changed? (v1 → v2)`, `RECONCILE` idempotent lookup, and safe exception paths.
-6. **Slide 6 — Evidence, Tekion Fit & GTM:** `+$311` vs `-$17` LJF (`60` held-out cases), `500-RO` benchmarking, `10`-thread lock test, `3,000+` Tekion ARC rooftops, and `$399/rooftop/mo` APC add-on model.
+6. **Slide 6 — Evidence & Provenance (`05`):** Tekion Stevens Creek VW context + explicit evidence boundary + NHTSA VIN identity/recall provenance, model-level campaign scope, and fallback guardrail.
+7. **Slide 7 — Business Impact, Tekion Fit & GTM (`06`):** `+$311` vs `-$17` LJF (`60` held-out cases), `500-RO` benchmarking, `10`-thread lock test, `3,000+` Tekion ARC rooftops, and `$399/rooftop/mo` APC add-on model.
 
 ---
 

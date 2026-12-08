@@ -10,6 +10,7 @@ import { CopilotDrawer } from "./components/CopilotDrawer";
 import { DiagnosticsView } from "./components/DiagnosticsView";
 import { EconomicsView } from "./components/EconomicsView";
 import { OrchestrationView } from "./components/OrchestrationView";
+import { OperationsDesk } from "./components/OperationsDesk";
 import { PhoneCompanionView } from "./components/PhoneCompanionView";
 import { integrationModeLabel, money, timezoneAbbrev } from "./presentation";
 
@@ -800,9 +801,10 @@ export default function App() {
         </div>
       </header>
       <div className="app-main">
-        <div className="page-heading"><div><div className="page-eyebrow">Fixed-ops recovery desk</div><h1>{activeView === "console" ? "Protect every pickup promise." : activeView === "floor" ? "One view of your workshop." : activeView === "economics" ? "Understand the capacity opportunity." : "Every decision, explained."}</h1></div>
+        <div className="page-heading"><div><div className="page-eyebrow">{activeView === "appointments" ? "Appointment & dispatch" : activeView === "documents" ? "California document screening" : activeView === "lot" ? "Voice lot walk" : "Fixed-ops recovery desk"}</div><h1>{activeView === "console" ? "Protect every pickup promise." : activeView === "floor" ? "One view of your workshop." : activeView === "appointments" ? "Book, replan, and publish bay assignments." : activeView === "documents" ? "OCR, verify, and clear deal paperwork." : activeView === "lot" ? "Speak stock updates to local inventory." : activeView === "economics" ? "Understand the capacity opportunity." : "Every decision, explained."}</h1></div>
           <span className="environment-label"><span className="pulse-dot" />{integrationModeLabel(dashboard?.integration_mode || resolution?.integration_mode)} · {sseConnected ? "Live updates" : "Syncing"}</span>
         </div>
+        {!["appointments", "documents", "lot"].includes(activeView) && (
         <div className="workspace-toolbar">
           <div className="toolbar-actions">
             <button className="btn" onClick={() => setDemoGuideOpen(true)}>Judge demo guide</button>
@@ -851,6 +853,7 @@ export default function App() {
           </div>
           {resolution && <button className="solver-link" onClick={() => setActiveView("diagnostics")}>Solved in {resolution.decision_latency_display} · {resolution.run_id}</button>}
         </div>
+        )}
         <div className="workspace-pad">
           {errorMsg && (
             <div className="card-crimson" style={{ marginBottom: 16, fontSize: 13 }}>
@@ -909,6 +912,10 @@ export default function App() {
               setCustomForm={setCustomForm}
               setCustomOpen={setCustomOpen}
             />
+          )}
+
+          {["appointments", "documents", "lot"].includes(activeView) && (
+            <OperationsDesk section={activeView} token={sessionToken} role={userRole} />
           )}
 
           {activeView === "economics" && (
