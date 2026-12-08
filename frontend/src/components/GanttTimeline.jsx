@@ -17,6 +17,7 @@ function segmentTone(state) {
   if (!state) return "seg-stone";
   if (
     state.includes("BACKFILL") ||
+    state === "PROPOSED_RESUME" ||
     state === "COMPLETED" ||
     state === "RESUMED" ||
     state === "CASCADE_BAY"
@@ -36,7 +37,7 @@ function segmentTone(state) {
 }
 
 function shortSegLabel(row) {
-  if (row.state === "PARKED" || row.state === "PARKED_WAIT") return "PARK";
+  if (row.state === "PARKED" || row.state === "PARKED_WAIT") return "STAGE";
   if (row.state === "BACKFILL_RUN") return row.ro_id.replace("RO ", "");
   if (row.state === "SPILLOVER_BAY") return `${row.ro_id.replace("RO ", "")} SPILL`;
   if (row.state === "CASCADE_BAY") {
@@ -44,8 +45,10 @@ function shortSegLabel(row) {
   }
   if (row.state === "SLA_LOCKED") return "SLA LOCK";
   if (row.state === "PRIORITY_ACTIVE") return `${row.ro_id} PRIORITY`;
-  if (row.state === "PENDING_MANAGER") return "PAUSED · >$75 MGR GATE";
-  if (row.state === "COMPLETED" || row.state === "RESUMED") return `${row.ro_id} DONE`;
+  if (row.state === "PENDING_MANAGER") return "HOLD · >$75 MGR GATE";
+  if (row.state === "PROPOSED_RESUME" || row.state === "COMPLETED" || row.state === "RESUMED") {
+    return `${row.ro_id} PROJECTED`;
+  }
   if (row.state === "PRESERVED_HOLD" || row.state === "BACKORDER_HOLD") return "PRESERVED / HOLD";
   return row.ro_id;
 }
@@ -53,6 +56,9 @@ function shortSegLabel(row) {
 export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
   const isStandby = !resolution;
   const etaMinutes = resolution?.selected_store?.eta_minutes ?? null;
+  const showProposed = Boolean(
+    resolution && (hasSchedule(resolution) || resolution.requires_manager_approval) && (resolution.schedule_after || []).length > 0
+  );
 
   const ganttData = useMemo(() => {
     const rows = resolution?.schedule_after || [];
@@ -85,7 +91,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
     const minStart = Math.min(...parsed.map((p) => p.start));
     const maxScheduleEnd = Math.max(...parsed.map((p) => p.end));
     const etaEnd =
-      etaMinutes && hasSchedule(resolution) ? minStart + Number(etaMinutes) : minStart;
+      etaMinutes && showProposed ? minStart + Number(etaMinutes) : minStart;
     const maxEnd = Math.max(maxScheduleEnd, etaEnd);
     const span = Math.max(1, maxEnd - minStart);
 
@@ -147,15 +153,15 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
     });
 
     return { ticks, afterSegments, spilloverSegments, spanMinutes: span };
-  }, [resolution, etaMinutes]);
+  }, [resolution, etaMinutes, showProposed]);
 
   return (
     <div className="card">
       <div className="card-header">
         <div>
-          <div className="card-eyebrow">DETERMINISTIC SCHEDULE TIMELINE (BEFORE VS. AFTER)</div>
+          <div className="card-eyebrow">BEFORE VS. AFTER TIMELINE (PROPOSED)</div>
           <div className="card-subtitle">
-            Idle lift blockage under manual DMS vs. deterministic bay recovery
+            Waiting idle vs. proposed recovery schedule
             {resolution?.selected_store?.eta_minutes
               ? ` · ${ganttData.spanMinutes}m horizon · ${resolution.selected_store.eta_minutes}m courier ETA`
               : "."}
@@ -163,7 +169,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
         </div>
         <span className={hasSchedule(resolution) ? "badge badge-emerald" : "badge badge-stone"}>
           {resolution
-            ? `$${resolution.gross_recovered_usd.toFixed(0)} − $${resolution.courier_cost_usd.toFixed(0)} − $${resolution.swap_buffer_usd.toFixed(0)} = ${
+            ? `Cap. $${resolution.gross_recovered_usd.toFixed(0)} − $${resolution.courier_cost_usd.toFixed(0)} − $${resolution.swap_buffer_usd.toFixed(0)} = ${
                 money(resolution.net_saved_usd)
               }`
             : `Exposure: -$${baselineExposure}`}
@@ -180,7 +186,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
 
         <div className="gantt-row">
           <div style={{ fontSize: 12, fontWeight: 600, color: "var(--crimson)" }}>
-            Illustrative baseline
+            Wait without plan
             <div style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-faint)" }}>
               -${resolution?.before_loss_usd?.toFixed(0) ?? baselineExposure} exposure
             </div>
@@ -189,7 +195,7 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
             <div
               className="gantt-seg seg-crimson"
               style={{ width: "76%" }}
-              title="Technician & bay idle waiting on manual phone sourcing"
+              title="Bay remains idle waiting on part"
             >
               {resolution?.ro_id || selectedRo} STALLED ON LIFT (IDLE BAY)
             </div>
@@ -207,21 +213,21 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
               color: hasSchedule(resolution) ? "var(--emerald)" : "var(--amber)",
             }}
           >
-            Proposed schedule
+            {resolution?.requires_manager_approval ? "Proposed (Pending Approval)" : "Proposed Schedule"}
             <div style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-faint)" }}>
               {isStandby
                 ? "Standby"
-                : hasSchedule(resolution)
-                ? `${money(resolution.net_saved_usd)} estimated`
-                : "Schedule preserved"}
+                : showProposed
+                ? `${money(resolution.net_saved_usd)} est. net capacity`
+                : "Existing schedule preserved"}
             </div>
           </div>
           <div className="gantt-track">
             {isStandby ? (
               <div className="gantt-seg seg-stone" style={{ width: "100%" }}>
-                STANDBY · CLICK RUN RESOLVER TO COMPUTE RECOVERY SCHEDULE
+                STANDBY · CLICK PLAN RECOVERY TO EVALUATE SCHEDULE
               </div>
-            ) : hasSchedule(resolution) && ganttData.afterSegments.length > 0 ? (
+            ) : showProposed && ganttData.afterSegments.length > 0 ? (
               ganttData.afterSegments.map((seg, idx) => (
                 <div
                   key={idx}
@@ -234,18 +240,18 @@ export function GanttTimeline({ resolution, selectedRo, baselineExposure }) {
               ))
             ) : (
               <div className="gantt-seg seg-amber" style={{ width: "100%" }}>
-                SAFE EXCEPTION PATH · EXISTING SCHEDULE PRESERVED
+                NO SAFE PLAN · EXISTING SCHEDULE PRESERVED
               </div>
             )}
           </div>
         </div>
 
-        {!isStandby && hasSchedule(resolution) && ganttData.spilloverSegments.length > 0 && (
+        {!isStandby && showProposed && ganttData.spilloverSegments.length > 0 && (
           <div className="gantt-row">
             <div style={{ fontSize: 12, fontWeight: 600, color: "var(--accent)" }}>
               Spillover Bay
               <div style={{ fontSize: 10.5, fontWeight: 400, color: "var(--ink-faint)" }}>
-                Parallel dispatch
+                Parallel job
               </div>
             </div>
             <div className="gantt-track">

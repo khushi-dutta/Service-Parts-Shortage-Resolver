@@ -1,50 +1,9 @@
-import { money, hasSchedule } from "../presentation";
-import React, { useMemo } from "react";
-import { CheckCircle2, MessageSquare, Play, ShieldCheck, Sliders, Zap } from "lucide-react";
-import { NetRecoveryWaterfallChart, SourcingTradeoffChart } from "./Charts";
+import React, { useMemo, useState } from "react";
+import { Bot, Play, ShieldCheck, Sliders, Zap } from "lucide-react";
+import { apiJson } from "../api/client";
+import { FulfillmentPanel } from "./FulfillmentPanel";
 import { GanttTimeline } from "./GanttTimeline";
-import { SourcingNetworkMap } from "./SourcingNetworkMap";
-
-function DemoFulfillment({ lockId, initial }) {
-  const [updatedReceipt, setReceipt] = React.useState(null);
-  const receipt = updatedReceipt || initial || {};
-  const [pending, setPending] = React.useState(false);
-  const [error, setError] = React.useState("");
-  const action = !receipt.courier_id ? "book-courier"
-    : !receipt.message_id ? "send-update"
-    : receipt.message_status !== "DELIVERED" ? "deliver-update" : null;
-  const label = {
-    "book-courier": "Book demo courier",
-    "send-update": "Queue demo customer update",
-    "deliver-update": "Simulate delivery receipt",
-  }[action];
-
-  async function advance() {
-    setPending(true);
-    setError("");
-    try {
-      const response = await fetch(`/api/locks/${encodeURIComponent(lockId)}/demo-fulfillment/${action}`, { method: "POST" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Demo action failed");
-      setReceipt(data);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setPending(false);
-    }
-  }
-
-  return (
-    <section className="card">
-      <h3>Simulated fulfillment</h3>
-      <p>Courier booking and message delivery use demo receipts.</p>
-      {receipt.courier_id && <p>Courier reference <strong>{receipt.courier_id}</strong></p>}
-      {receipt.message_id && <p>Message reference <strong>{receipt.message_id}</strong> · {receipt.message_status}</p>}
-      {action && <button className="btn btn-primary" disabled={pending} onClick={advance}>{label}</button>}
-      {error && <p role="alert">{error}</p>}
-    </section>
-  );
-}
+import { RecommendationCard } from "./RecommendationCard";
 
 export function ConsoleView({
   resolution,
@@ -59,12 +18,29 @@ export function ConsoleView({
   setCustomForm,
   runScenario,
   handleLockDecision,
-  guardrailScenarios,
+  onReplanDelay,
+  onCheckProviderStatus,
+  onRetryReserve,
+  scenarioCatalog,
   toneBadgeClass,
+  onOpenCopilot,
+  onGoToDiagnostics,
+  token,
+  role,
+  refreshDashboard,
 }) {
-  const isStandby = !resolution;
-  const isHold = resolution?.requires_manager_approval;
-  const isCritical = resolution && !hasSchedule(resolution) && !isHold;
+  const [vinCheck, setVinCheck] = useState(null);
+
+  async function checkVinIdentity() {
+    const vin = (customForm.vin || "").trim();
+    if (!vin) return;
+    try {
+      const data = await apiJson(`/api/vin/${encodeURIComponent(vin)}`, { token, role });
+      setVinCheck(data);
+    } catch (err) {
+      setVinCheck({ vehicle_label: err.message, fitment_note: "Lookup error" });
+    }
+  }
 
   const activeRoObj = useMemo(
     () => (dashboard?.repair_orders || []).find((r) => r.id === (resolution?.ro_id || selectedRo)),
@@ -112,212 +88,38 @@ export function ConsoleView({
     ? Math.round((activeRoObj.duration_minutes / 60) * activeRoObj.labour_rate)
     : 412;
 
+  const primaryScenarios = useMemo(
+    () =>
+      (scenarioCatalog || []).filter((s) =>
+        ["flagship", "routine", "approval", "reconciliation", "infeasible", "vip"].includes(s.category)
+      ),
+    [scenarioCatalog]
+  );
+
   return (
     <>
-      {/* Executive Decision Summary Banner */}
-      <div
-        className={`action-banner ${
-          isStandby ? "banner-critical" : isHold ? "banner-hold" : isCritical ? "banner-critical" : ""
-        }`}
-      >
-        <div>
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              flexWrap: "wrap",
-              gap: 8,
-              marginBottom: 5,
-            }}
-          >
-            <div
-              style={{
-                fontFamily: "var(--font-mono)",
-                fontSize: 11,
-                color: isStandby
-                  ? "var(--crimson)"
-                  : isHold
-                  ? "var(--amber)"
-                  : isCritical
-                  ? "var(--crimson)"
-                  : "var(--emerald)",
-                fontWeight: 600,
-                letterSpacing: "0.03em",
-              }}
-            >
-              {activeBayId} &nbsp;·&nbsp; SHORTAGE: {activePart} ({storeStats.localAvail} LOCAL) &nbsp;·&nbsp;{" "}
-              {resolution?.outcome || "STALLED_AWAITING_RECOVERY"}
-            </div>
-            {resolution?.vin_fitment && (
-              <span className="badge badge-emerald">
-                <ShieldCheck size={11} /> {resolution.vin_fitment.fitment_badge}
-              </span>
-            )}
-          </div>
-          <div style={{ fontSize: 14, lineHeight: 1.5, color: "var(--ink-primary)" }}>
-            {isStandby ? (
-              <>
-                <strong>{selectedRo}</strong> ({activeRoObj?.vehicle || "2024 Audi Q7 · 3.0T"}) is stalled
-                on <strong>{activeBayId}</strong>.{" "}
-                <strong>{storeStats.s3.name}</strong> holds {storeStats.s3.avail} live unit(s) (
-                {storeStats.s3.distance} mi · ${storeStats.s3.fee} · {storeStats.s3.eta}m ETA).
-              </>
-            ) : resolution?.selected_store && (isHold || hasSchedule(resolution)) ? (
-              <>
-                Reserve <strong>{resolution.part_id}</strong> from{" "}
-                <strong>{resolution.selected_store.store_name}</strong> (
-                {resolution.selected_store.distance_miles} mi · $
-                {resolution.selected_store.courier_fee} ·{" "}
-                {resolution.selected_store.eta_minutes}m ETA) —{" "}
-                <strong
-                  style={{
-                    color: isHold ? "var(--amber)" : "var(--emerald)",
-                  }}
-                >
-                  {isHold
-                    ? "HOLD: MANAGER APPROVAL REQUIRED"
-                    : "RESERVATION CONFIRMED · DISPATCH PENDING"}
-                </strong>
-              </>
-            ) : (
-              <span>{resolution?.rationale}</span>
-            )}
-          </div>
+      {/* 1. Recovery Plan Recommendation Card */}
+      <RecommendationCard
+        resolution={resolution}
+        dashboard={dashboard}
+        selectedRo={selectedRo}
+        activeRoObj={activeRoObj}
+        activePart={activePart}
+        activeBayId={activeBayId}
+        storeStats={storeStats}
+        loading={loading}
+        userRole={role}
+        onRunDefault={() =>
+          runScenario(selectedRo === "RO #4840" ? "safety_critical_vip" : "bay04_standard", selectedRo)
+        }
+        onLockDecision={handleLockDecision}
+        onReplanDelay={onReplanDelay}
+        onCheckProviderStatus={onCheckProviderStatus}
+        onRetryReserve={onRetryReserve}
+        onGoToDiagnostics={onGoToDiagnostics}
+      />
 
-          {isStandby && (
-            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-              <button
-                className="btn btn-primary btn-sm"
-                disabled={loading}
-                onClick={() =>
-                  runScenario(
-                    selectedRo === "RO #4840" ? "safety_critical_vip" : "bay04_standard",
-                    selectedRo
-                  )
-                }
-              >
-                <Play size={12} /> Plan Recovery ({selectedRo})
-              </button>
-            </div>
-          )}
-
-          {isHold && resolution?.lock_id && (
-            <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-              <button
-                className="btn btn-primary btn-sm"
-                disabled={loading}
-                onClick={() => handleLockDecision(resolution.lock_id, "approve")}
-              >
-                Approve Dispatch (${resolution.courier_cost_usd})
-              </button>
-              <button
-                className="btn btn-danger btn-sm"
-                disabled={loading}
-                onClick={() => handleLockDecision(resolution.lock_id, "reject")}
-              >
-                Reject &amp; Hold
-              </button>
-            </div>
-          )}
-        </div>
-
-        <div className="banner-metric-cell">
-          <div className="meta-label">Sister Stock</div>
-          <div className="meta-val">
-            {resolution?.selected_store
-              ? `${resolution.part_id} · ${resolution.selected_store.live_avail} avail`
-              : `${activePart} · ${storeStats.s3.avail + storeStats.s2.avail} network`}
-          </div>
-        </div>
-
-        <div className="banner-metric-cell">
-          <div className="meta-label">Transfer / ETA</div>
-          <div className="meta-val">
-            {resolution?.selected_store
-              ? `$${resolution.selected_store.courier_fee} · ${resolution.selected_store.eta_minutes} min`
-              : isStandby
-              ? `$${storeStats.s3.fee} · ${storeStats.s3.eta} min est.`
-              : "Fallback"}
-          </div>
-        </div>
-
-        <div className="banner-metric-cell">
-          <div className="meta-label">Same-Day SLA</div>
-          <div
-            className="meta-val"
-            style={{
-              color:
-                hasSchedule(resolution)
-                  ? "var(--emerald)"
-                  : isStandby
-                  ? "var(--amber)"
-                  : "var(--crimson)",
-            }}
-          >
-            {hasSchedule(resolution)
-              ? "Projected within shift"
-              : isStandby
-              ? "At Risk"
-              : "Escalated"}
-          </div>
-        </div>
-      </div>
-
-      <details className="card"><summary>Cost and sourcing details</summary>
-      {/* Primary Visual Analytics Row: Recovery Waterfall + Store Cost vs Gate */}
-      <div className="split-2">
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <div className="card-eyebrow">ESTIMATED CAPACITY VALUE</div>
-              <div className="card-subtitle">
-                Backfill during transit, less transfer and staging estimates
-              </div>
-            </div>
-            <span
-              className={
-                resolution?.net_saved_usd > 0 ? "badge badge-emerald" : "badge badge-crimson"
-              }
-            >
-              {isStandby
-                ? `-$${baselineExposure} Exposure`
-                : `Net ${money(resolution?.net_saved_usd)}`}
-            </span>
-          </div>
-          <NetRecoveryWaterfallChart
-            resolution={
-              resolution || {
-                before_loss_usd: baselineExposure,
-                gross_recovered_usd: 0,
-                courier_cost_usd: 0,
-                swap_buffer_usd: 0,
-                net_saved_usd: 0,
-              }
-            }
-          />
-        </div>
-
-        <div className="card">
-          <div className="card-header">
-            <div>
-              <div className="card-eyebrow">SISTER-STORE COST VS. $75 APPROVAL GATE</div>
-              <div className="card-subtitle">
-                Live inventory ranked by courier fee and transit ETA
-              </div>
-            </div>
-            <span className="badge badge-accent">3-Store Ranker</span>
-          </div>
-          <SourcingTradeoffChart resolution={resolution} dashboard={dashboard} activePart={activePart} />
-        </div>
-      </div>
-
-      </details>
-      {resolution?.lock_id && resolution?.vin_fitment?.demo_match && hasSchedule(resolution) &&
-        resolution?.selected_store?.reservation?.reservation_id && (
-          <DemoFulfillment key={resolution.lock_id} lockId={resolution.lock_id}
-            initial={dashboard?.locks?.find(lock => lock.id === resolution.lock_id)?.demo_fulfillment} />
-      )}
-      {/* Visual Gantt + Customer Digital SMS Card */}
+      {/* Before-and-After Timeline + Fulfillment & Customer Update */}
       <div className="split-12">
         <GanttTimeline
           resolution={resolution}
@@ -325,78 +127,46 @@ export function ConsoleView({
           baselineExposure={baselineExposure}
         />
 
-        {/* Customer SMS & Digital Approval Preview */}
-        <div className="card">
-          <div className="card-header">
-            <div className="card-eyebrow">
-              <MessageSquare size={13} />
-              SMS DRAFT PREVIEW — NOT SENT
-            </div>
-            <span className="badge badge-emerald">
-              {smsConfirmed ? "DEMO REPLY RECORDED" : resolution?.customer_sms?.status || "STANDBY"}
-            </span>
-          </div>
-          <div style={{ fontSize: 12, color: "var(--ink-muted)", marginBottom: 8 }}>
-            To:{" "}
-            <strong>
-              {resolution?.customer_sms?.recipient ||
-                `${activeRoObj?.customer_name || "E. Mercer"} · ${activeRoObj?.vehicle || "2024 Audi Q7"}`}
-            </strong>
-          </div>
-          <div className="sms-bubble">
-            {resolution?.customer_sms?.message ||
-              `Ready to draft proactive customer SMS once ${selectedRo} sourcing & schedule recovery executes.`}
-          </div>
-          <div
-            style={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              marginTop: 12,
-              gap: 8,
-              flexWrap: "wrap",
-            }}
-          >
-            <span className="badge badge-stone">
-              {resolution?.customer_sms?.pickup_promise || "Same Day · 5:00 PM Target"}
-            </span>
-            <button
-              className={`btn btn-sm ${smsConfirmed ? "" : "btn-primary"}`}
-              disabled={!resolution || smsConfirmed || loading}
-              onClick={handleAcknowledgeSms}
-            >
-              {smsConfirmed
-                ? "Simulated reply recorded ✓"
-                : "Simulate Customer Reply"}
-            </button>
-          </div>
-        </div>
+        <FulfillmentPanel
+          resolution={resolution}
+          dashboard={dashboard}
+          selectedRo={selectedRo}
+          activeRoObj={activeRoObj}
+          smsConfirmed={smsConfirmed}
+          handleAcknowledgeSms={handleAcknowledgeSms}
+          loading={loading}
+          token={token}
+          role={role}
+          refreshDashboard={refreshDashboard}
+        />
       </div>
 
-      {/* Chaos Trigger & Custom Shortage Lab */}
+      {/* Advisor Scenarios & Practical Constraint Lab */}
       <div className="card" style={{ marginBottom: 18 }}>
         <div className="card-header">
           <div>
-            <div className="card-eyebrow">SCENARIO SIMULATOR &amp; CUSTOM SHORTAGE LAB</div>
+            <div className="card-eyebrow">SHORTAGE SCENARIOS &amp; PRACTICAL CONSTRAINTS</div>
             <div className="card-subtitle">
-              Test operational edge cases or inject custom bay, labour rate, and courier parameters.
+              Test routine, approval, uncertain reservation, and infeasible cases — or adjust bay, lift, movability, and deadline constraints.
             </div>
           </div>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            {onOpenCopilot && (
+              <button type="button" className="btn btn-sm" onClick={onOpenCopilot}>
+                <Bot size={13} style={{ color: "var(--accent)" }} /> Ask Assistant
+              </button>
+            )}
             <button
               className={`btn btn-sm ${customOpen ? "btn-primary" : ""}`}
               onClick={() => setCustomOpen((v) => !v)}
             >
               <Sliders size={12} /> {customOpen ? "Hide Custom Lab" : "Custom Shortage Lab"}
             </button>
-            {resolution?.guardrail_triggered && (
-              <span className="badge badge-stone">{resolution.guardrail_triggered}</span>
-            )}
           </div>
         </div>
 
         {customOpen && (
-          <div className="custom-lab-grid">
+          <div className="custom-lab-grid" style={{ marginBottom: 16 }}>
             <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
               Bay
               <select
@@ -407,7 +177,7 @@ export function ConsoleView({
               >
                 {(dashboard?.bays || []).map((b) => (
                   <option key={b.id} value={b.id}>
-                    {b.label}
+                    {b.label} ({b.lift_type})
                   </option>
                 ))}
               </select>
@@ -460,14 +230,117 @@ export function ConsoleView({
                 onChange={(e) => setCustomForm({ ...customForm, etaMinutes: e.target.value })}
               />
             </label>
-            <label>Unavailable from
-              <input type="time" value={customForm.busyStart || ""} onChange={e => setCustomForm({ ...customForm, busyStart: e.target.value })} />
+            <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+              ETA uncertainty (±min)
+              <input
+                className="input-text"
+                type="number"
+                min={0}
+                max={90}
+                style={{ marginTop: 4 }}
+                value={customForm.etaUncertainty ?? 15}
+                onChange={(e) => setCustomForm({ ...customForm, etaUncertainty: e.target.value })}
+              />
             </label>
-            <label>Unavailable until
-              <input type="time" value={customForm.busyEnd || ""} onChange={e => setCustomForm({ ...customForm, busyEnd: e.target.value })} />
+            <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+              Movement time (min)
+              <input
+                className="input-text"
+                type="number"
+                min={0}
+                max={45}
+                style={{ marginTop: 4 }}
+                value={customForm.movementMinutes ?? 5}
+                onChange={(e) => setCustomForm({ ...customForm, movementMinutes: e.target.value })}
+              />
             </label>
-            <label>Promised completion
-              <input type="time" value={customForm.promise || ""} onChange={e => setCustomForm({ ...customForm, promise: e.target.value })} />
+            <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+              Required lift
+              <select
+                className="select-input"
+                style={{ width: "100%", marginTop: 4 }}
+                value={customForm.requiredLiftType || ""}
+                onChange={(e) => setCustomForm({ ...customForm, requiredLiftType: e.target.value })}
+              >
+                <option value="">Any compatible lift</option>
+                <option value="Heavy Two-Post Lift">Heavy Two-Post Lift</option>
+                <option value="Alignment Rack">Alignment Rack</option>
+                <option value="EV Express Bay">EV Express Bay</option>
+              </select>
+            </label>
+            <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+              Unavailable from
+              <input
+                className="input-text"
+                type="time"
+                style={{ marginTop: 4 }}
+                value={customForm.busyStart || ""}
+                onChange={(e) => setCustomForm({ ...customForm, busyStart: e.target.value })}
+              />
+            </label>
+            <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+              Unavailable until
+              <input
+                className="input-text"
+                type="time"
+                style={{ marginTop: 4 }}
+                value={customForm.busyEnd || ""}
+                onChange={(e) => setCustomForm({ ...customForm, busyEnd: e.target.value })}
+              />
+            </label>
+            <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+              VIN (17-char optional)
+              <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
+                <input
+                  className="input-text"
+                  type="text"
+                  maxLength={17}
+                  placeholder="WA1VAAF77RD018421"
+                  value={customForm.vin || ""}
+                  onChange={(e) => setCustomForm({ ...customForm, vin: e.target.value })}
+                />
+                <button type="button" className="btn btn-sm" onClick={checkVinIdentity}>
+                  <ShieldCheck size={12} /> Decode
+                </button>
+              </div>
+              {vinCheck && (
+                <div style={{ fontSize: 10.5, color: "var(--ink-muted)", marginTop: 3 }}>
+                  {vinCheck.vehicle_label || "Offline"} — {vinCheck.fitment_note}
+                </div>
+              )}
+            </label>
+            <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+              Promised completion
+              <input
+                className="input-text"
+                type="time"
+                style={{ marginTop: 4 }}
+                value={customForm.promise || ""}
+                onChange={(e) => setCustomForm({ ...customForm, promise: e.target.value })}
+              />
+            </label>
+            <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
+              Optimization objective
+              <select
+                className="select-input"
+                style={{ width: "100%", marginTop: 4 }}
+                value={customForm.objective || "protect_promise_then_earliest_finish"}
+                onChange={(e) => setCustomForm({ ...customForm, objective: e.target.value })}
+              >
+                <option value="protect_promise_then_earliest_finish">Protect promise → Earliest finish</option>
+                <option value="net_capacity">Protect promise → Max Net Capacity</option>
+                <option value="earliest_completion">Earliest completion</option>
+                <option value="lowest_transfer_cost">Lowest transfer cost</option>
+                <option value="delay_resilient">Delay resilient (+uncertainty)</option>
+              </select>
+            </label>
+            <label style={{ fontSize: 11.5, color: "var(--ink-secondary)", display: "flex", alignItems: "center", gap: 6, paddingTop: 18 }}>
+              <input
+                type="checkbox"
+                checked={customForm.vehicleMovable !== false}
+                onChange={(e) => setCustomForm({ ...customForm, vehicleMovable: e.target.checked })}
+              />
+              Vehicle can be moved
             </label>
             <button
               className="btn btn-primary"
@@ -480,7 +353,7 @@ export function ConsoleView({
         )}
 
         <div className="chaos-grid">
-          {guardrailScenarios.map((g) => (
+          {primaryScenarios.map((g) => (
             <button
               key={g.scenario}
               className={`chaos-chip ${resolution?.scenario === g.scenario ? "selected" : ""}`}
@@ -504,99 +377,6 @@ export function ConsoleView({
           ))}
         </div>
       </div>
-
-      <details className="card"><summary>Sourcing map and solver diagnostics</summary>
-      <div className="split-12">
-        <SourcingNetworkMap
-          resolution={resolution}
-          storeStats={storeStats}
-          activeBayId={activeBayId}
-          activePart={activePart}
-          activeRoObj={activeRoObj}
-          selectedRo={selectedRo}
-        />
-
-        <div className="card">
-          <div className="card-header">
-            <div className="card-eyebrow">LANGGRAPH EXECUTION TRACE</div>
-            <span className={resolution ? "badge badge-emerald" : "badge badge-stone"}>
-              {resolution
-                ? `${resolution.steps?.length || 0} Nodes · ${resolution.solver_telemetry?.status || "DONE"}`
-                : "Standby"}
-            </span>
-          </div>
-
-          <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-            {(resolution?.steps || []).length === 0 ? (
-              <div style={{ fontSize: 13, color: "var(--ink-muted)", padding: "8px 0" }}>
-                No pipeline run executed in this session yet. Click{" "}
-                <strong>Run Resolver</strong> or select a scenario chip to inspect live node-by-node
-                LangGraph execution trace and constraints.
-              </div>
-            ) : (
-              resolution.steps.map((st, idx) => (
-                <div
-                  key={idx}
-                  style={{
-                    background: "var(--bg-subtle)",
-                    border: "1px solid var(--border-hairline)",
-                    borderRadius: 8,
-                    padding: "11px 13px",
-                  }}
-                >
-                  <div
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      marginBottom: 5,
-                    }}
-                  >
-                    <strong style={{ fontFamily: "var(--font-mono)", fontSize: 11.5 }}>{st.node}</strong>
-                    <span
-                      className={
-                        st.status === "COMPLETED"
-                          ? "badge badge-emerald"
-                          : st.status === "BLOCKED"
-                          ? "badge badge-crimson"
-                          : "badge badge-amber"
-                      }
-                    >
-                      {st.status} · {st.duration_ms}ms
-                    </span>
-                  </div>
-                  <div style={{ fontSize: 12.5, color: "var(--ink-secondary)" }}>{st.summary}</div>
-                </div>
-              ))
-            )}
-          </div>
-
-          {resolution?.constraints_checked?.length > 0 && (
-            <div style={{ marginTop: 14 }}>
-              <div className="meta-label" style={{ marginBottom: 6 }}>
-                Solver Constraints Verified ({resolution.constraints_checked.length})
-              </div>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {resolution.constraints_checked.map((c, i) => (
-                  <span
-                    key={i}
-                    className={
-                      c.toLowerCase().includes("vin")
-                        ? "badge badge-emerald"
-                        : "badge badge-stone"
-                    }
-                    style={{ textTransform: "none" }}
-                  >
-                    <CheckCircle2 size={10} />
-                    {c}
-                  </span>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-      </details>
     </>
   );
 }

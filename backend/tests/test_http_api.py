@@ -11,15 +11,17 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from app.main import app  # noqa: E402
-from app.security import issue_manager_token, rate_limiter  # noqa: E402
+from app.security import issue_manager_token, issue_session_token, rate_limiter  # noqa: E402
 
 
 @pytest.fixture()
 def client():
     rate_limiter.reset()
+    mgr_headers = {"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]}
     with TestClient(app) as test_client:
-        reset_resp = test_client.post("/api/reset", headers={"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]})
+        reset_resp = test_client.post("/api/reset", headers=mgr_headers)
         assert reset_resp.status_code == 200
+        test_client.headers.update(mgr_headers)
         yield test_client
     rate_limiter.reset()
 
@@ -34,6 +36,48 @@ def test_health_and_security_headers(client: TestClient) -> None:
     assert resp.headers["cache-control"] == "no-store"
 
 
+def test_ordinary_endpoints_require_auth_and_enforce_roles() -> None:
+    rate_limiter.reset()
+    with TestClient(app) as anon_client:
+        # Public health & auth remain reachable without token
+        assert anon_client.get("/api/health").status_code == 200
+
+        # Ordinary endpoints fail closed with 401 when unauthenticated
+        assert anon_client.get("/api/dashboard").status_code == 401
+        assert anon_client.get("/api/scenarios").status_code == 401
+        assert anon_client.post("/api/resolve", json={"ro_id": "RO #4821"}).status_code == 401
+        assert anon_client.post("/api/copilot", json={"question": "Why this store?"}).status_code == 401
+        assert anon_client.get("/api/audit-logs/verify").status_code == 401
+
+        # Sign in as Service Advisor
+        adv_login = anon_client.post("/api/auth/session", json={"pin": "2040", "role": "ADVISOR"})
+        assert adv_login.status_code == 200
+        adv_token = adv_login.json()["access_token"]
+        adv_headers = {"Authorization": f"Bearer {adv_token}"}
+
+        # Advisor can read dashboard, scenarios, and run solver
+        assert anon_client.get("/api/dashboard", headers=adv_headers).status_code == 200
+        assert anon_client.get("/api/scenarios", headers=adv_headers).status_code == 200
+        hold = anon_client.post(
+            "/api/resolve",
+            headers=adv_headers,
+            json={"ro_id": "RO #4821", "scenario": "transfer_above_75"},
+        )
+        assert hold.status_code == 200
+        lock_id = hold.json()["lock_id"]
+
+        # Advisor CANNOT approve, reject, reconcile, or reset — even if spoofing X-Role: MANAGER
+        assert (
+            anon_client.post(
+                f"/api/locks/{lock_id}/approve",
+                headers={**adv_headers, "X-Role": "MANAGER"},
+                json={},
+            ).status_code
+            == 403
+        )
+        assert anon_client.post("/api/reset", headers=adv_headers).status_code == 403
+
+
 def test_resolve_endpoint_and_validation(client: TestClient) -> None:
     resp = client.post(
         "/api/resolve",
@@ -43,7 +87,9 @@ def test_resolve_endpoint_and_validation(client: TestClient) -> None:
     assert resp.headers["cache-control"] == "no-store"
     body = resp.json()
     assert body["outcome"] == "AUTONOMOUS_RECOVERED"
+    assert body["lifecycle_stage"] == "RESERVED"
     assert body["vin_fitment"]["fitment_badge"] == "Demo catalog match (not OEM verified)"
+    assert len(body["supplier_plans"]) >= 2
     assert "engine=OR-Tools CP-SAT (NoOverlap Intervals)" in body["constraints_checked"]
 
     bad_scenario = client.post(
@@ -83,21 +129,23 @@ def test_manager_session_auth_and_lock_rbac_and_idempotency(client: TestClient) 
     assert hold_resp.status_code == 200
     hold_body = hold_resp.json()
     assert hold_body["requires_manager_approval"] is True
+    assert hold_body["lifecycle_stage"] == "PENDING_APPROVAL"
     lock_id = hold_body["lock_id"]
     assert lock_id
 
     # Spoofing X-Role: MANAGER without Bearer JWT or X-Manager-Auth must fail with 401
-    spoof_resp = client.post(
-        f"/api/locks/{lock_id}/approve",
-        headers={"X-Role": "MANAGER"},
-        json={"approver_id": "MGR-T1-409 (K. Dutta)"},
-    )
-    assert spoof_resp.status_code == 401
+    with TestClient(app) as unauth_client:
+        spoof_resp = unauth_client.post(
+            f"/api/locks/{lock_id}/approve",
+            headers={"X-Role": "MANAGER"},
+            json={"approver_id": "MGR-T1-409 (K. Dutta)"},
+        )
+        assert spoof_resp.status_code == 401
 
-    # ADVISOR role must fail with 403 even if valid PIN is provided in X-Manager-Auth
+    # ADVISOR role downgrade must fail with 403 even with a manager token
     advisor_resp = client.post(
         f"/api/locks/{lock_id}/approve",
-        headers={"X-Role": "ADVISOR", "X-Manager-Auth": "4090"},
+        headers={"X-Role": "ADVISOR", "Authorization": f"Bearer {jwt_token}"},
         json={"approver_id": "MGR-T1-409 (K. Dutta)"},
     )
     assert advisor_resp.status_code == 403
@@ -119,7 +167,7 @@ def test_manager_session_auth_and_lock_rbac_and_idempotency(client: TestClient) 
     )
     assert dup_resp.status_code == 409
 
-    # Also verify /reject succeeds with valid Bearer JWT on a fresh hold
+    # Verify /reject succeeds with valid Bearer JWT on a fresh hold
     client.post("/api/reset", headers={"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]})
     hold_resp2 = client.post(
         "/api/resolve",

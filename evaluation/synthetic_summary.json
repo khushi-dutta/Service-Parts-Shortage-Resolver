@@ -1,12 +1,500 @@
 {
-  "dataset": "30 synthetic scenarios; no dealership observations",
-  "baseline": "Same supplier and ETA. Wait, then repair around busy periods; no backfill.",
-  "limitations": "Baseline is a specified policy, not measured advisor behavior. Capacity is hypothetical. Availability is one bay and technician combined.",
-  "cases": 30,
-  "baseline_infeasible": 6,
-  "resolver_infeasible": 6,
-  "resolver_median_decision_ms": 8.77,
-  "resolver_proposed_transfer_cost_usd": 432,
-  "baseline_proposed_transfer_cost_usd": 432,
-  "transit_capacity_minutes": 510.0
+  "dataset": "100 reproducibly generated synthetic flexible-bay scenarios (40 dev seed=202604, 60 held-out unseen seed=202699); no external benchmark imports or dealership observations",
+  "limitations": "Synthetic benchmark measures modeled schedule feasibility, capacity value, and local compute latency under identical constraints (all baselines share identical spillover bays, lifts, certs, breaks, movability, and deadlines). It does not measure real dealership staff performance or realized shop revenue.",
+  "dev": {
+    "policies": {
+      "wait_and_resume": {
+        "cases": 40,
+        "feasible_cases": 20,
+        "deadline_misses": 20,
+        "failure_breakdown": {
+          "inherently_impossible": 20,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 0,
+        "repair_delay_minutes": 0,
+        "avg_changed_assignments": 0.17,
+        "total_transfer_cost_usd": 914.0,
+        "avg_transfer_cost_feasible_usd": 45.7,
+        "total_net_capacity_usd": -1010.25,
+        "median_decision_ms": 0.015,
+        "p95_decision_ms": 0.049
+      },
+      "edf_backfill": {
+        "cases": 40,
+        "feasible_cases": 20,
+        "deadline_misses": 20,
+        "failure_breakdown": {
+          "inherently_impossible": 20,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 415,
+        "repair_delay_minutes": 40,
+        "avg_changed_assignments": 0.55,
+        "total_transfer_cost_usd": 914.0,
+        "avg_transfer_cost_feasible_usd": 45.7,
+        "total_net_capacity_usd": -6.5,
+        "median_decision_ms": 0.013,
+        "p95_decision_ms": 0.058
+      },
+      "sjf_backfill": {
+        "cases": 40,
+        "feasible_cases": 20,
+        "deadline_misses": 20,
+        "failure_breakdown": {
+          "inherently_impossible": 20,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 380,
+        "repair_delay_minutes": 40,
+        "avg_changed_assignments": 0.55,
+        "total_transfer_cost_usd": 914.0,
+        "avg_transfer_cost_feasible_usd": 45.7,
+        "total_net_capacity_usd": -102.75,
+        "median_decision_ms": 0.009,
+        "p95_decision_ms": 0.036
+      },
+      "ljf_backfill": {
+        "cases": 40,
+        "feasible_cases": 20,
+        "deadline_misses": 20,
+        "failure_breakdown": {
+          "inherently_impossible": 20,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 445,
+        "repair_delay_minutes": 55,
+        "avg_changed_assignments": 0.55,
+        "total_transfer_cost_usd": 914.0,
+        "avg_transfer_cost_feasible_usd": 45.7,
+        "total_net_capacity_usd": 76.0,
+        "median_decision_ms": 0.007,
+        "p95_decision_ms": 0.031
+      },
+      "cpsat_joint": {
+        "cases": 40,
+        "feasible_cases": 20,
+        "deadline_misses": 20,
+        "failure_breakdown": {
+          "inherently_impossible": 20,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 555,
+        "repair_delay_minutes": 60,
+        "avg_changed_assignments": 0.9,
+        "total_transfer_cost_usd": 787.0,
+        "avg_transfer_cost_feasible_usd": 39.35,
+        "total_net_capacity_usd": 505.5,
+        "median_decision_ms": 2.765,
+        "p95_decision_ms": 15.995
+      }
+    },
+    "cpsat_joint_vs_baselines": {
+      "wait_and_resume": {
+        "wins": 12,
+        "ties": 27,
+        "losses": 1,
+        "matched_feasible_cases": 20,
+        "matched_avg_transfer_cost_cpsat_usd": 39.35,
+        "matched_avg_transfer_cost_baseline_usd": 45.7
+      },
+      "edf_backfill": {
+        "wins": 10,
+        "ties": 29,
+        "losses": 1,
+        "matched_feasible_cases": 20,
+        "matched_avg_transfer_cost_cpsat_usd": 39.35,
+        "matched_avg_transfer_cost_baseline_usd": 45.7
+      },
+      "sjf_backfill": {
+        "wins": 10,
+        "ties": 29,
+        "losses": 1,
+        "matched_feasible_cases": 20,
+        "matched_avg_transfer_cost_cpsat_usd": 39.35,
+        "matched_avg_transfer_cost_baseline_usd": 45.7
+      },
+      "ljf_backfill": {
+        "wins": 9,
+        "ties": 30,
+        "losses": 1,
+        "matched_feasible_cases": 20,
+        "matched_avg_transfer_cost_cpsat_usd": 39.35,
+        "matched_avg_transfer_cost_baseline_usd": 45.7
+      }
+    }
+  },
+  "heldout": {
+    "policies": {
+      "wait_and_resume": {
+        "cases": 60,
+        "feasible_cases": 26,
+        "deadline_misses": 34,
+        "failure_breakdown": {
+          "inherently_impossible": 34,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 0,
+        "repair_delay_minutes": 0,
+        "avg_changed_assignments": 0.1,
+        "total_transfer_cost_usd": 1062.0,
+        "avg_transfer_cost_feasible_usd": 40.85,
+        "total_net_capacity_usd": -1144.5,
+        "median_decision_ms": 0.011,
+        "p95_decision_ms": 0.022
+      },
+      "edf_backfill": {
+        "cases": 60,
+        "feasible_cases": 26,
+        "deadline_misses": 34,
+        "failure_breakdown": {
+          "inherently_impossible": 34,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 425,
+        "repair_delay_minutes": 0,
+        "avg_changed_assignments": 0.4,
+        "total_transfer_cost_usd": 1062.0,
+        "avg_transfer_cost_feasible_usd": 40.85,
+        "total_net_capacity_usd": -140.75,
+        "median_decision_ms": 0.011,
+        "p95_decision_ms": 0.042
+      },
+      "sjf_backfill": {
+        "cases": 60,
+        "feasible_cases": 26,
+        "deadline_misses": 34,
+        "failure_breakdown": {
+          "inherently_impossible": 34,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 415,
+        "repair_delay_minutes": 0,
+        "avg_changed_assignments": 0.4,
+        "total_transfer_cost_usd": 1062.0,
+        "avg_transfer_cost_feasible_usd": 40.85,
+        "total_net_capacity_usd": -168.25,
+        "median_decision_ms": 0.008,
+        "p95_decision_ms": 0.029
+      },
+      "ljf_backfill": {
+        "cases": 60,
+        "feasible_cases": 26,
+        "deadline_misses": 34,
+        "failure_breakdown": {
+          "inherently_impossible": 34,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 470,
+        "repair_delay_minutes": 30,
+        "avg_changed_assignments": 0.37,
+        "total_transfer_cost_usd": 1062.0,
+        "avg_transfer_cost_feasible_usd": 40.85,
+        "total_net_capacity_usd": -17.0,
+        "median_decision_ms": 0.007,
+        "p95_decision_ms": 0.021
+      },
+      "cpsat_joint": {
+        "cases": 60,
+        "feasible_cases": 26,
+        "deadline_misses": 34,
+        "failure_breakdown": {
+          "inherently_impossible": 34,
+          "policy_failed_feasible_case": 0,
+          "solver_timeouts": 0
+        },
+        "resource_conflicts": 0,
+        "recovered_idle_minutes": 530,
+        "repair_delay_minutes": 190,
+        "avg_changed_assignments": 0.77,
+        "total_transfer_cost_usd": 899.0,
+        "avg_transfer_cost_feasible_usd": 34.58,
+        "total_net_capacity_usd": 311.0,
+        "median_decision_ms": 2.348,
+        "p95_decision_ms": 12.195
+      }
+    },
+    "cpsat_joint_vs_baselines": {
+      "wait_and_resume": {
+        "wins": 18,
+        "ties": 40,
+        "losses": 2,
+        "matched_feasible_cases": 26,
+        "matched_avg_transfer_cost_cpsat_usd": 34.58,
+        "matched_avg_transfer_cost_baseline_usd": 40.85
+      },
+      "edf_backfill": {
+        "wins": 10,
+        "ties": 48,
+        "losses": 2,
+        "matched_feasible_cases": 26,
+        "matched_avg_transfer_cost_cpsat_usd": 34.58,
+        "matched_avg_transfer_cost_baseline_usd": 40.85
+      },
+      "sjf_backfill": {
+        "wins": 10,
+        "ties": 48,
+        "losses": 2,
+        "matched_feasible_cases": 26,
+        "matched_avg_transfer_cost_cpsat_usd": 34.58,
+        "matched_avg_transfer_cost_baseline_usd": 40.85
+      },
+      "ljf_backfill": {
+        "wins": 11,
+        "ties": 47,
+        "losses": 2,
+        "matched_feasible_cases": 26,
+        "matched_avg_transfer_cost_cpsat_usd": 34.58,
+        "matched_avg_transfer_cost_baseline_usd": 40.85
+      }
+    }
+  },
+  "heldout_suites": {
+    "scheduling_only_fixed_supplier": {
+      "policies": {
+        "wait_and_resume": {
+          "cases": 60,
+          "feasible_cases": 26,
+          "deadline_misses": 34,
+          "failure_breakdown": {
+            "inherently_impossible": 34,
+            "policy_failed_feasible_case": 0,
+            "solver_timeouts": 0
+          },
+          "resource_conflicts": 0,
+          "recovered_idle_minutes": 0,
+          "repair_delay_minutes": 0,
+          "avg_changed_assignments": 0.1,
+          "total_transfer_cost_usd": 1062.0,
+          "avg_transfer_cost_feasible_usd": 40.85,
+          "total_net_capacity_usd": -1144.5,
+          "median_decision_ms": 0.013,
+          "p95_decision_ms": 0.034
+        },
+        "edf_backfill": {
+          "cases": 60,
+          "feasible_cases": 26,
+          "deadline_misses": 34,
+          "failure_breakdown": {
+            "inherently_impossible": 34,
+            "policy_failed_feasible_case": 0,
+            "solver_timeouts": 0
+          },
+          "resource_conflicts": 0,
+          "recovered_idle_minutes": 425,
+          "repair_delay_minutes": 0,
+          "avg_changed_assignments": 0.4,
+          "total_transfer_cost_usd": 1062.0,
+          "avg_transfer_cost_feasible_usd": 40.85,
+          "total_net_capacity_usd": -140.75,
+          "median_decision_ms": 0.009,
+          "p95_decision_ms": 0.052
+        },
+        "sjf_backfill": {
+          "cases": 60,
+          "feasible_cases": 26,
+          "deadline_misses": 34,
+          "failure_breakdown": {
+            "inherently_impossible": 34,
+            "policy_failed_feasible_case": 0,
+            "solver_timeouts": 0
+          },
+          "resource_conflicts": 0,
+          "recovered_idle_minutes": 415,
+          "repair_delay_minutes": 0,
+          "avg_changed_assignments": 0.4,
+          "total_transfer_cost_usd": 1062.0,
+          "avg_transfer_cost_feasible_usd": 40.85,
+          "total_net_capacity_usd": -168.25,
+          "median_decision_ms": 0.007,
+          "p95_decision_ms": 0.032
+        },
+        "ljf_backfill": {
+          "cases": 60,
+          "feasible_cases": 26,
+          "deadline_misses": 34,
+          "failure_breakdown": {
+            "inherently_impossible": 34,
+            "policy_failed_feasible_case": 0,
+            "solver_timeouts": 0
+          },
+          "resource_conflicts": 0,
+          "recovered_idle_minutes": 470,
+          "repair_delay_minutes": 30,
+          "avg_changed_assignments": 0.37,
+          "total_transfer_cost_usd": 1062.0,
+          "avg_transfer_cost_feasible_usd": 40.85,
+          "total_net_capacity_usd": -17.0,
+          "median_decision_ms": 0.007,
+          "p95_decision_ms": 0.03
+        },
+        "cpsat_joint": {
+          "cases": 60,
+          "feasible_cases": 26,
+          "deadline_misses": 34,
+          "failure_breakdown": {
+            "inherently_impossible": 34,
+            "policy_failed_feasible_case": 0,
+            "solver_timeouts": 0
+          },
+          "resource_conflicts": 0,
+          "recovered_idle_minutes": 485,
+          "repair_delay_minutes": 230,
+          "avg_changed_assignments": 0.73,
+          "total_transfer_cost_usd": 1062.0,
+          "avg_transfer_cost_feasible_usd": 40.85,
+          "total_net_capacity_usd": 24.25,
+          "median_decision_ms": 1.399,
+          "p95_decision_ms": 8.716
+        }
+      },
+      "cpsat_joint_vs_baselines": {
+        "wait_and_resume": {
+          "wins": 12,
+          "ties": 44,
+          "losses": 4,
+          "matched_feasible_cases": 26,
+          "matched_avg_transfer_cost_cpsat_usd": 40.85,
+          "matched_avg_transfer_cost_baseline_usd": 40.85
+        },
+        "edf_backfill": {
+          "wins": 3,
+          "ties": 53,
+          "losses": 4,
+          "matched_feasible_cases": 26,
+          "matched_avg_transfer_cost_cpsat_usd": 40.85,
+          "matched_avg_transfer_cost_baseline_usd": 40.85
+        },
+        "sjf_backfill": {
+          "wins": 3,
+          "ties": 53,
+          "losses": 4,
+          "matched_feasible_cases": 26,
+          "matched_avg_transfer_cost_cpsat_usd": 40.85,
+          "matched_avg_transfer_cost_baseline_usd": 40.85
+        },
+        "ljf_backfill": {
+          "wins": 2,
+          "ties": 54,
+          "losses": 4,
+          "matched_feasible_cases": 26,
+          "matched_avg_transfer_cost_cpsat_usd": 40.85,
+          "matched_avg_transfer_cost_baseline_usd": 40.85
+        }
+      }
+    },
+    "sourcing_comparison_fixed_ljf": {
+      "policies": {
+        "cheapest_first_ljf": {
+          "cases": 60,
+          "feasible_cases": 26,
+          "deadline_misses": 34,
+          "failure_breakdown": {
+            "inherently_impossible": 34,
+            "policy_failed_feasible_case": 0,
+            "solver_timeouts": 0
+          },
+          "resource_conflicts": 0,
+          "recovered_idle_minutes": 470,
+          "repair_delay_minutes": 30,
+          "avg_changed_assignments": 0.37,
+          "total_transfer_cost_usd": 841.0,
+          "avg_transfer_cost_feasible_usd": 32.35,
+          "total_net_capacity_usd": 204.0,
+          "median_decision_ms": 0.019,
+          "p95_decision_ms": 0.047
+        },
+        "fastest_first_ljf": {
+          "cases": 60,
+          "feasible_cases": 26,
+          "deadline_misses": 34,
+          "failure_breakdown": {
+            "inherently_impossible": 34,
+            "policy_failed_feasible_case": 0,
+            "solver_timeouts": 0
+          },
+          "resource_conflicts": 0,
+          "recovered_idle_minutes": 470,
+          "repair_delay_minutes": 30,
+          "avg_changed_assignments": 0.37,
+          "total_transfer_cost_usd": 1062.0,
+          "avg_transfer_cost_feasible_usd": 40.85,
+          "total_net_capacity_usd": -17.0,
+          "median_decision_ms": 0.01,
+          "p95_decision_ms": 0.032
+        },
+        "cpsat_joint": {
+          "cases": 60,
+          "feasible_cases": 26,
+          "deadline_misses": 34,
+          "failure_breakdown": {
+            "inherently_impossible": 34,
+            "policy_failed_feasible_case": 0,
+            "solver_timeouts": 0
+          },
+          "resource_conflicts": 0,
+          "recovered_idle_minutes": 530,
+          "repair_delay_minutes": 190,
+          "avg_changed_assignments": 0.77,
+          "total_transfer_cost_usd": 899.0,
+          "avg_transfer_cost_feasible_usd": 34.58,
+          "total_net_capacity_usd": 311.0,
+          "median_decision_ms": 2.108,
+          "p95_decision_ms": 11.633
+        }
+      },
+      "cpsat_joint_vs_baselines": {
+        "cheapest_first_ljf": {
+          "wins": 4,
+          "ties": 52,
+          "losses": 4,
+          "matched_feasible_cases": 26,
+          "matched_avg_transfer_cost_cpsat_usd": 34.58,
+          "matched_avg_transfer_cost_baseline_usd": 32.35
+        },
+        "fastest_first_ljf": {
+          "wins": 11,
+          "ties": 47,
+          "losses": 2,
+          "matched_feasible_cases": 26,
+          "matched_avg_transfer_cost_cpsat_usd": 34.58,
+          "matched_avg_transfer_cost_baseline_usd": 40.85
+        }
+      }
+    },
+    "disruption_replan_plus_25m_eta": {
+      "ljf_replan": {
+        "cases": 60,
+        "feasible_after_delay": 21,
+        "deadline_misses": 39,
+        "avg_changed_assignments": 0.1,
+        "total_net_capacity_usd": 420.0
+      },
+      "cpsat_replan": {
+        "cases": 60,
+        "feasible_after_delay": 21,
+        "deadline_misses": 39,
+        "avg_changed_assignments": 0.37,
+        "total_net_capacity_usd": 682.25
+      }
+    }
+  }
 }

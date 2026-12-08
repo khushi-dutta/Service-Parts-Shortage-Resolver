@@ -81,15 +81,17 @@ def test_reset_and_login_rate_limit():
 def test_reservation_failure_preserves_stock_for_reconciliation():
     from app.database import SessionLocal, ReservationAttempt, InventoryLock
     rate_limiter.reset()
+    headers = {"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]}
     with TestClient(app) as client:
-        client.post("/api/reset", headers={"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]})
+        client.post("/api/reset", headers=headers)
         with patch("app.arc_client.MockARCClient.reserve_part", side_effect=TimeoutError("uncertain")) as reserve:
-            response = client.post("/api/resolve", json={})
-            retry = client.post("/api/resolve", json={})
+            response = client.post("/api/resolve", json={}, headers=headers)
+            retry = client.post("/api/resolve", json={}, headers=headers)
         assert retry.json()["lock_id"] == response.json()["lock_id"]
         assert response.status_code == 200
         result = response.json()
         assert result["outcome"] == "HUMAN_HANDOFF_PRESERVED"
+        assert result["lifecycle_stage"] == "RECONCILE"
         assert result["net_saved_usd"] == 0
         assert reserve.call_count == 1
         with SessionLocal() as db:
@@ -99,34 +101,33 @@ def test_reservation_failure_preserves_stock_for_reconciliation():
 
 def test_manager_gate_does_not_reserve_before_approval():
     rate_limiter.reset()
+    headers = {"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]}
     with TestClient(app) as client:
-        client.post("/api/reset", headers={"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]})
+        client.post("/api/reset", headers=headers)
         with patch("app.arc_client.MockARCClient.reserve_part", return_value={"status": "RESERVED", "reservation_id": "test-confirmation"}) as reserve:
-            hold = client.post("/api/resolve", json={"scenario": "transfer_above_75"}).json()
+            hold = client.post("/api/resolve", json={"scenario": "transfer_above_75"}, headers=headers).json()
             assert reserve.call_count == 0
-            result = client.post(f"/api/locks/{hold['lock_id']}/approve", headers={"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]}, json={})
+            result = client.post(f"/api/locks/{hold['lock_id']}/approve", headers=headers, json={})
             assert result.status_code == 200
             assert reserve.call_count == 1
             assert reserve.call_args.kwargs["idempotency_key"] == hold["lock_id"]
 
 
 def test_explicit_availability_and_promise():
-    result = solve_bay_schedule(job(), [], "Bay", ["HV"], 45, 18,
-                                unavailable_intervals=[(45, 300)])
+    result = solve_bay_schedule(job(), [], "Bay", ["HV"], 45, 18, unavailable_intervals=[(45, 300)])
     assert not result.feasible
-    result = solve_bay_schedule(job(), [], "Bay", ["HV"], 45, 18,
-                                promised_completion_minutes=180)
+    result = solve_bay_schedule(job(), [], "Bay", ["HV"], 45, 18, promised_completion_minutes=180)
     assert not result.feasible
 
 
 def test_reconciliation_releases_once_and_records_evidence():
-    from app.database import SessionLocal, ReservationAttempt, InventoryLock, PartInventory
+    from app.database import SessionLocal, ReservationAttempt
     rate_limiter.reset()
     headers = {"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]}
     with TestClient(app) as client:
         client.post("/api/reset", headers=headers)
         with patch("app.arc_client.MockARCClient.reserve_part", side_effect=TimeoutError("uncertain")):
-            result = client.post("/api/resolve", json={}).json()
+            result = client.post("/api/resolve", json={}, headers=headers).json()
         endpoint = f"/api/locks/{result['lock_id']}/reconcile"
         payload = {"outcome": "NOT_RESERVED", "provider_reference": "CHECK-123",
                    "evidence": "Provider checked lock ID and confirmed no reservation exists."}

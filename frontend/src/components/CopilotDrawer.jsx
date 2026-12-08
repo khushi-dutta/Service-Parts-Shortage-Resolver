@@ -2,10 +2,10 @@ import React, { useEffect, useRef } from "react";
 import { Bot, Cpu, MessagesSquare, Play, Send, X } from "lucide-react";
 
 const COPILOT_PROMPTS = [
-  "Why did we reject Store #2?",
-  "Explain the latest net savings math",
-  "How do atomic 10-min TTL locks stop races?",
-  "Resolve VIP RO #4840 on Bay 07",
+  "Why this supplier?",
+  "Which commitment becomes impossible if delivery slips?",
+  "What changed since approval?",
+  "What evidence is missing before we can reserve?",
   "Tech M. Vance called in sick at 1 PM—re-solve Bay 04 with R. Patel",
 ];
 
@@ -50,11 +50,10 @@ export function CopilotDrawer({
         <div className="card-header" style={{ marginBottom: 8 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <Bot size={18} style={{ color: "var(--accent)" }} />
-            <strong id="copilot-drawer-title">Service Advisor Copilot</strong>
+            <strong id="copilot-drawer-title">Service Advisor Assistant</strong>
             <span className="badge badge-stone" style={{ textTransform: "none" }}>
               <MessagesSquare size={10} />
-              {userTurns > 1 ? `Multi-Turn (${userTurns})` : "Thread"} ·{" "}
-              {effectiveThreadId.slice(0, 12)}
+              {userTurns > 1 ? `Multi-Turn (${userTurns})` : "Optional AI Assistant"}
             </span>
           </div>
           <button
@@ -142,7 +141,7 @@ export function CopilotDrawer({
                         if (m.action.type === "resolve") {
                           runScenario(m.action.scenario, m.action.ro_id);
                         } else if (m.action.type === "race_test") {
-                          setActiveView("guardrails");
+                          setActiveView("diagnostics");
                           runRaceTest();
                         } else if (m.action.type === "reschedule") {
                           setActiveView("console");
@@ -159,7 +158,7 @@ export function CopilotDrawer({
           })}
           {copilotLoading && (
             <div className="msg-bubble msg-bot" style={{ color: "var(--ink-muted)" }}>
-              Querying live store inventory &amp; audit state...
+              Checking inventory, deadlines &amp; solver state...
             </div>
           )}
         </div>
@@ -179,8 +178,8 @@ export function CopilotDrawer({
           <input
             ref={inputRef}
             className="input-text"
-            aria-label="Ask Service Advisor Copilot"
-            placeholder="Ask about Store #3, math, atomic locks, DLQ, or RO #4821..."
+            aria-label="Ask Service Advisor Assistant"
+            placeholder="Ask: Why this store? What if the courier is late? Which promise is at risk?"
             value={copilotInput}
             onChange={(e) => setCopilotInput(e.target.value)}
           />

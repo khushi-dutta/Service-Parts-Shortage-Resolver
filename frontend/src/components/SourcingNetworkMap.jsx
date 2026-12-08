@@ -247,6 +247,7 @@ export function SourcingNetworkMap({
                   <span
                     className={
                       row.state.includes("BACKFILL") ||
+                      row.state === "PROPOSED_RESUME" ||
                       row.state === "COMPLETED" ||
                       row.state === "CASCADE_BAY" ||
                       row.state.includes("PRIORITY")

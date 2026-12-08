@@ -1112,6 +1112,26 @@ input[type="range"].styled-range {
   border-color: var(--accent);
 }
 
+button:focus-visible,
+select:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.summary-4-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.alt-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
 .custom-lab-grid {
   background: var(--bg-subtle);
   border: 1px solid var(--border-strong);
@@ -1131,6 +1151,12 @@ input[type="range"].styled-range {
 }
 
 @media (max-width: 1180px) {
+  .summary-4-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .alt-plan-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .app-shell {
     grid-template-columns: 1fr;
   }
@@ -1177,7 +1203,8 @@ input[type="range"].styled-range {
 }
 
 @media (max-width: 680px) {
-  .kpi-strip,
+  .summary-4-grid,
+  .alt-plan-grid,kpi-strip,
   .pipeline-grid,
   .chaos-grid,
   .action-banner,

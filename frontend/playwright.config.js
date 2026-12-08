@@ -19,6 +19,7 @@ export default defineConfig({
         cwd: "../backend",
         env: {
           MANAGER_PIN: process.env.MANAGER_PIN || "e2e-only-manager-pin",
+          ADVISOR_PIN: process.env.ADVISOR_PIN || "e2e-only-advisor-pin",
           AUTH_SECRET_KEY: "",
           DATABASE_URL: "sqlite:///e2e-resolver.db",
           CHECKPOINT_DB_PATH: "e2e-graph.db",

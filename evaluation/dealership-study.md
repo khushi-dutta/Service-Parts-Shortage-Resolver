@@ -2,20 +2,30 @@
 
 Status: awaiting participants. No interviews or operational results have been collected.
 
-Run a 30-minute session with service advisors and a service manager. Use anonymized repair orders. Record participant role, store size and consent to retain notes. Avoid customer names, phone numbers and full VINs.
+Run a 30-minute exploratory session with **3–5 service advisors and 1 service manager**. Use anonymized repair orders. Record participant role, store size, and consent to retain notes. Avoid customer names, phone numbers, and full VINs.
 
-Ask the participant to describe their most recent shortage and the actions they took. Record how they verified fitment, who authorized transfers, how they checked technician availability and when the customer was notified.
+## Pre-task interview (before showing the tool)
 
-Give the participant these tasks without coaching:
-- Recover a routine shortage and explain the selected source.
-- Approve an expensive transfer.
-- Recover from an uncertain reservation response.
-- Explain an infeasible schedule and choose the next action.
+Ask each participant to describe their **most recent parts shortage** and the actions they took:
+- How did they verify OEM fitment?
+- Who authorized inter-store or expedited transfers (and at what dollar threshold)?
+- How did they check technician certifications, lift compatibility, and breaks?
+- Whether waiting vehicles can be moved off a lift, and how long staging takes.
+- When and how the customer was notified.
+- Which system owns availability and reservation truth.
 
-For each task record completion, elapsed time, assistance, wrong actions and the participant's explanation of the outcome. Ask which information they needed but could not find.
+## Uncoached tasks in the Recovery Workspace
 
-Ask whether waiting vehicles can be moved, how lift types constrain work, whether technicians work across bays, how breaks and promised times are recorded, and which systems own availability and reservation truth.
+Give the participant these 4 tasks without coaching:
+1. **Routine shortage:** Select *Routine shortage (Bay 04)*, review the recommendation card, and explain why the selected store was chosen.
+2. **Expensive transfer:** Select *Expensive transfer (> $75)*, explain what is blocked, inspect *Compare alternatives*, and complete the manager approval gate.
+3. **Uncertain reservation:** Select *Uncertain reservation*, explain why stock is held rather than retried blindly, and use *Check provider status* / *Diagnostics* to reconcile or release the hold.
+4. **Infeasible schedule:** Select *Infeasible schedule* (or tighten the promise/movability constraint in Custom Shortage Lab), explain why no safe plan exists, and choose the next advisor action.
 
-Capture findings in feedback.csv. For each finding record a concrete observed problem, its operational consequence, an agreed change and a follow-up verification. Leave implementation and validation fields empty until work is performed.
+## Observation & iteration protocol
 
-Acceptance decisions must follow collected evidence. Do not represent this protocol as completed user validation.
+For each task, record in `evaluation/feedback.csv`:
+- `completed` (`yes`/`no`), `elapsed_seconds`, `assistance` (none/prompted), and any wrong actions or confusion (e.g., confusing reservation with courier dispatch).
+- The participant's explanation of the outcome and any missing information they looked for.
+
+After the first cohort, **fix the two most consequential observed usability or constraint problems**, document the change in `feedback.csv` (`implemented_change`), and retest the affected tasks (`followup_result`). Leave `implemented_change` and `followup_result` empty until real observations are collected.

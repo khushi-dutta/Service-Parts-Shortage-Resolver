@@ -29,6 +29,7 @@ GENESIS_HASH = "0" * 64
 DEFAULT_AUTH_SECRET_KEY = secrets.token_urlsafe(48)
 DEFAULT_MANAGER_PIN = ""
 DEFAULT_APPROVER_ID = "MGR-T1-409 (K. Dutta)"
+DEFAULT_ADVISOR_ID = "ADV-T1-102 (J. Alvarez)"
 
 _logger = logging.getLogger("popcorn.security")
 if not _logger.handlers:
@@ -47,6 +48,10 @@ def _get_manager_pin() -> str:
     return os.getenv("MANAGER_PIN", DEFAULT_MANAGER_PIN).strip() or DEFAULT_MANAGER_PIN
 
 
+def _get_advisor_pin() -> str:
+    return os.getenv("ADVISOR_PIN", "").strip() or _get_manager_pin()
+
+
 def log_structured_event(event: str, **fields: Any) -> None:
     """Emit a single-line structured JSON log record."""
     payload = {
@@ -57,23 +62,114 @@ def log_structured_event(event: str, **fields: Any) -> None:
     _logger.info(json.dumps(payload, default=str, separators=(",", ":")))
 
 
-def issue_manager_token(pin: str, approver_id: str = DEFAULT_APPROVER_ID) -> Dict[str, Any]:
-    """Validate manager PIN in constant time and issue a signed HS256 JWT."""
-    expected_pin = _get_manager_pin()
-    if not expected_pin:
-        raise HTTPException(status_code=503, detail="Manager authentication is not configured. Set MANAGER_PIN on the server.")
-    provided_pin = (pin or "").strip()
-    if not provided_pin or not hmac.compare_digest(provided_pin, expected_pin):
-        log_structured_event("manager_auth_failed", reason="invalid_pin", approver_id=approver_id)
-        raise HTTPException(status_code=401, detail="Invalid manager PIN.")
+def _get_server_accounts() -> list[Dict[str, str]]:
+    """Server-owned account directory binding credentials to fixed roles, tenants, and stores."""
+    mgr_pin = _get_manager_pin()
+    adv_pin = _get_advisor_pin()
+    accounts: list[Dict[str, str]] = []
+    if adv_pin:
+        accounts.append(
+            {
+                "account_id": "demo-advisor",
+                "pin": adv_pin,
+                "role": "ADVISOR",
+                "user_id": os.getenv("ADVISOR_ID", DEFAULT_ADVISOR_ID),
+                "tenant_id": "TENANT-DEMO",
+                "store_id": "STORE-01",
+            }
+        )
+    if mgr_pin:
+        accounts.append(
+            {
+                "account_id": "demo-manager",
+                "pin": mgr_pin,
+                "role": "MANAGER",
+                "user_id": os.getenv("MANAGER_ID", DEFAULT_APPROVER_ID),
+                "tenant_id": "TENANT-DEMO",
+                "store_id": "STORE-01",
+            }
+        )
+    alt_mgr_pin = os.getenv("ALT_TENANT_MANAGER_PIN", "").strip()
+    if alt_mgr_pin:
+        accounts.append(
+            {
+                "account_id": "west-manager",
+                "pin": alt_mgr_pin,
+                "role": "MANAGER",
+                "user_id": os.getenv("ALT_TENANT_MANAGER_ID", "MGR-WEST-901 (T. Morales)"),
+                "tenant_id": "TENANT-WEST",
+                "store_id": "STORE-99",
+            }
+        )
+    alt_adv_pin = os.getenv("ALT_TENANT_ADVISOR_PIN", "").strip()
+    if alt_adv_pin:
+        accounts.append(
+            {
+                "account_id": "west-advisor",
+                "pin": alt_adv_pin,
+                "role": "ADVISOR",
+                "user_id": os.getenv("ALT_TENANT_ADVISOR_ID", "ADV-WEST-204 (N. Cho)"),
+                "tenant_id": "TENANT-WEST",
+                "store_id": "STORE-99",
+            }
+        )
+    return accounts
 
+
+def issue_session_token(
+    pin: str,
+    role: str = "ADVISOR",
+    user_id: Optional[str] = None,
+    account_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Validate role PIN in constant time against server-controlled accounts and issue a signed HS256 JWT."""
+    norm_role = (role or "ADVISOR").strip().upper()
+    if norm_role not in ("ADVISOR", "MANAGER"):
+        raise HTTPException(status_code=400, detail="Unsupported role.")
+
+    if norm_role == "MANAGER" and not _get_manager_pin():
+        raise HTTPException(
+            status_code=503,
+            detail="Manager authentication is not configured. Set MANAGER_PIN on the server.",
+        )
+    if norm_role == "ADVISOR" and not _get_advisor_pin():
+        raise HTTPException(
+            status_code=503,
+            detail="Application authentication is not configured. Set ADVISOR_PIN or MANAGER_PIN on the server.",
+        )
+
+    provided_pin = (pin or "").strip()
+    req_acct = (account_id or "").strip().lower()
+    candidates = [
+        acct
+        for acct in _get_server_accounts()
+        if acct["role"] == norm_role and (not req_acct or acct["account_id"].lower() == req_acct)
+    ]
+
+    matched_account: Optional[Dict[str, str]] = None
+    if provided_pin:
+        for acct in candidates:
+            if hmac.compare_digest(provided_pin, acct["pin"]):
+                matched_account = acct
+                break
+
+    if not matched_account:
+        log_structured_event("auth_failed", role=norm_role, reason="invalid_pin_or_account", account_id=req_acct or "default")
+        raise HTTPException(status_code=401, detail=f"Invalid {norm_role.lower()} credentials.")
+
+    resolved_user = matched_account["user_id"]
+    clean_tenant = matched_account["tenant_id"]
+    clean_store = matched_account["store_id"]
     now_ts = int(time.time())
     expires_in = 3600
-    resolved_approver = os.getenv("MANAGER_ID", DEFAULT_APPROVER_ID)
     claims = {
-        "sub": resolved_approver,
-        "approver_id": resolved_approver,
-        "role": "MANAGER",
+        "sub": resolved_user,
+        "approver_id": resolved_user,
+        "user_id": resolved_user,
+        "role": norm_role,
+        "tenant_id": clean_tenant,
+        "store_id": clean_store,
+        "account_id": matched_account["account_id"],
         "iat": now_ts,
         "exp": now_ts + expires_in,
     }
@@ -81,24 +177,101 @@ def issue_manager_token(pin: str, approver_id: str = DEFAULT_APPROVER_ID) -> Dic
     if isinstance(token, bytes):
         token = token.decode("utf-8")
 
-    log_structured_event("manager_token_issued", approver_id=resolved_approver, expires_in=expires_in)
+    log_structured_event(
+        "session_token_issued",
+        role=norm_role,
+        user_id=resolved_user,
+        tenant_id=clean_tenant,
+        store_id=clean_store,
+        account_id=matched_account["account_id"],
+        expires_in=expires_in,
+    )
     return {
         "access_token": token,
         "token_type": "bearer",
-        "role": "MANAGER",
-        "approver_id": resolved_approver,
+        "role": norm_role,
+        "user_id": resolved_user,
+        "approver_id": resolved_user,
+        "tenant_id": clean_tenant,
+        "store_id": clean_store,
+        "account_id": matched_account["account_id"],
         "expires_in": expires_in,
     }
 
 
-def _decode_manager_jwt(token: str) -> Optional[str]:
+def issue_manager_token(
+    pin: str,
+    approver_id: str = DEFAULT_APPROVER_ID,
+    account_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Validate manager PIN in constant time against server-owned accounts and issue a signed HS256 JWT."""
+    return issue_session_token(
+        pin=pin,
+        role="MANAGER",
+        account_id=account_id,
+    )
+
+
+def decode_session_jwt(token: str) -> Optional[Dict[str, str]]:
     try:
         payload = jwt.decode(token, _get_auth_secret_key(), algorithms=["HS256"])
     except jwt.PyJWTError:
         return None
-    if str(payload.get("role", "")).strip().upper() != "MANAGER":
+    role = str(payload.get("role", "")).strip().upper()
+    if role not in ("ADVISOR", "MANAGER"):
         return None
-    return str(payload.get("approver_id") or payload.get("sub") or DEFAULT_APPROVER_ID)
+    user_id = str(payload.get("approver_id") or payload.get("user_id") or payload.get("sub") or DEFAULT_ADVISOR_ID)
+    tenant_id = str(payload.get("tenant_id") or "TENANT-DEMO")
+    store_id = str(payload.get("store_id") or "STORE-01")
+    return {"role": role, "user_id": user_id, "tenant_id": tenant_id, "store_id": store_id}
+
+
+def _decode_manager_jwt(token: str) -> Optional[str]:
+    decoded = decode_session_jwt(token)
+    if not decoded or decoded["role"] != "MANAGER":
+        return None
+    return decoded["user_id"]
+
+
+def verify_authenticated_session(
+    authorization: Optional[str] = None,
+    query_token: Optional[str] = None,
+    x_role: Optional[str] = None,
+) -> Dict[str, str]:
+    """Verify an active ADVISOR or MANAGER JWT session. Never trusts X-Role to elevate privileges."""
+    raw_token = ""
+    if authorization:
+        auth_val = authorization.strip()
+        if auth_val.lower().startswith("bearer "):
+            raw_token = auth_val[7:].strip()
+    if not raw_token and query_token:
+        raw_token = query_token.strip()
+
+    decoded = decode_session_jwt(raw_token) if raw_token else None
+    if not decoded:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required. Sign in with an advisor or manager session token.",
+        )
+
+    # Allow a signed-in manager to optionally test the advisor view via X-Role: ADVISOR,
+    # while never allowing X-Role: MANAGER to escalate an advisor token.
+    effective_role = decoded["role"]
+    if x_role is not None and x_role.strip() != "":
+        requested_role = x_role.strip().upper()
+        if requested_role == "ADVISOR":
+            effective_role = "ADVISOR"
+        elif requested_role != decoded["role"]:
+            raise HTTPException(
+                status_code=403,
+                detail="Service Manager role required to elevate or perform manager actions.",
+            )
+    return {
+        "role": effective_role,
+        "user_id": decoded["user_id"],
+        "tenant_id": decoded["tenant_id"],
+        "store_id": decoded["store_id"],
+    }
 
 
 def verify_manager_auth(
@@ -109,30 +282,31 @@ def verify_manager_auth(
     """
     Verify Service Manager authentication via a signed JWT.
 
-    Sending X-Role alone without a valid credential raises 401; non-MANAGER X-Role raises 403.
+    Sending X-Role alone without a valid credential raises 401; non-MANAGER X-Role or
+    an ADVISOR JWT raises 403.
     """
     if x_role is not None and x_role.strip() != "" and x_role.strip().upper() != "MANAGER":
         raise HTTPException(
             status_code=403,
-            detail="Service Manager role required to authorize or reject transfers above $75.",
+            detail="Service Manager role required to authorize, reject, reconcile, or reset.",
         )
 
-    if authorization:
-        auth_val = authorization.strip()
-        if auth_val.lower().startswith("bearer "):
-            bearer_token = auth_val[7:].strip()
-            approver = _decode_manager_jwt(bearer_token) if bearer_token else None
-            if approver:
-                return approver
-
-    if x_manager_auth:
-        mgr_val = x_manager_auth.strip()
-        if mgr_val.lower().startswith("bearer "):
-            mgr_val = mgr_val[7:].strip()
-        if mgr_val:
-            approver = _decode_manager_jwt(mgr_val)
-            if approver:
-                return approver
+    for candidate in (authorization, x_manager_auth):
+        if not candidate:
+            continue
+        val = candidate.strip()
+        if val.lower().startswith("bearer "):
+            val = val[7:].strip()
+        if not val:
+            continue
+        decoded = decode_session_jwt(val)
+        if decoded:
+            if decoded["role"] != "MANAGER":
+                raise HTTPException(
+                    status_code=403,
+                    detail="Service Manager role required to authorize, reject, reconcile, or reset.",
+                )
+            return decoded["user_id"]
 
     raise HTTPException(
         status_code=401,
@@ -293,4 +467,5 @@ def verify_audit_chain(db: Session) -> Dict[str, Any]:
 
 
 def enforce_auth_rate_limit(request: Request) -> None:
-    rate_limiter.check("manager-auth", _client_key_from_request(request), limit=5, window_seconds=60)
+    limit = _int_env("RATE_LIMIT_AUTH_PER_MIN", 5)
+    rate_limiter.check("manager-auth", _client_key_from_request(request), limit=limit, window_seconds=60)

@@ -1,0 +1,57 @@
+{
+  "environment": "Local Windows Python/SQLite single-process measurement (not a production cluster benchmark)",
+  "limitations": {
+    "event_bus_scope": "In-memory single-process EventBus only; multi-worker SSE requires Redis or external pub/sub",
+    "database_driver": "SQLite tested locally; PostgreSQL requires separately installing psycopg"
+  },
+  "bay_scaling": [
+    {
+      "bays": 20,
+      "runs": 10,
+      "feasible_runs": 10,
+      "median_ms": 41.49,
+      "p95_ms": 58.9
+    },
+    {
+      "bays": 50,
+      "runs": 10,
+      "feasible_runs": 10,
+      "median_ms": 50.53,
+      "p95_ms": 107.28
+    },
+    {
+      "bays": 100,
+      "runs": 10,
+      "feasible_runs": 10,
+      "median_ms": 97.29,
+      "p95_ms": 111.42
+    }
+  ],
+  "inventory_lock_contention": {
+    "threads": 10,
+    "winner_count": 1,
+    "blocked_count": 9,
+    "double_booking_prevented": true,
+    "zero_negative_inventory": true
+  },
+  "concurrent_http_resolve": {
+    "requests": 10,
+    "workers": 6,
+    "http_200_count": 10,
+    "http_5xx_count": 0,
+    "distinct_locks_created": 3,
+    "stock_bounds_preserved": true,
+    "median_ms": 420.78,
+    "p95_ms": 619.41
+  },
+  "tenant_isolation": {
+    "alt_tenant_empty_ro_list": true,
+    "cross_tenant_lock_status": 404,
+    "cross_tenant_resolve_status": 404,
+    "isolated": true
+  },
+  "restart_recovery": {
+    "os_process_restarted": true,
+    "approval_succeeded_after_process_restart": true
+  }
+}

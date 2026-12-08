@@ -1,0 +1,152 @@
+{
+  "shift_start_clock": "10:30",
+  "shift_end_clock": "17:00",
+  "shift_minutes": 390,
+  "manager_approval_threshold_usd": 75.0,
+  "default_movement_minutes": 5,
+  "default_eta_uncertainty_minutes": 15,
+  "scenarios": [
+    {
+      "scenario": "judge_case",
+      "ro_id": "RO #4821",
+      "label": "Deadline recovery demo",
+      "badge": "DEMO",
+      "tone": "accent",
+      "category": "flagship",
+      "promised_completion_minutes": 195,
+      "promised_clock": "13:45",
+      "repair_duration_minutes": 120,
+      "unavailable_intervals": [[195, 225]],
+      "store_overrides": {
+        "STORE-03": { "courier_fee": 92.0, "eta_minutes": 75 },
+        "STORE-02": { "courier_fee": 29.0, "eta_minutes": 95 }
+      },
+      "backfill_overrides": [
+        {
+          "ro_id": "RO #4829",
+          "vehicle": "2022 Camry · Tire Rotation & Alignment",
+          "required_cert": "BRAKES",
+          "duration_minutes": 45,
+          "promised_completion_minutes": 390
+        },
+        {
+          "ro_id": "RO #4833",
+          "vehicle": "2023 Civic · Brake Fluid Flush",
+          "required_cert": "BRAKES",
+          "duration_minutes": 35,
+          "promised_completion_minutes": 390
+        },
+        {
+          "ro_id": "DEMO-READY-3",
+          "vehicle": "2024 Accord · Multi-Point & Pad Check",
+          "required_cert": "DIAGNOSTICS",
+          "duration_minutes": 35,
+          "promised_completion_minutes": 390
+        }
+      ],
+      "short_template": "{promised_clock} promise · ${courier_fee} transfer · {eta_minutes}m ETA",
+      "response_template": "Pack {backfill_count} jobs ({backfill_minutes}m) for {net_capacity_display} est. net capacity & finish by {projected_clock}"
+    },
+    {
+      "scenario": "bay04_standard",
+      "ro_id": "RO #4821",
+      "label": "Routine shortage (Bay 04)",
+      "badge": "AUTO",
+      "tone": "emerald",
+      "category": "routine",
+      "promised_completion_minutes": 390,
+      "promised_clock": "17:00",
+      "short_template": "Store #3 · ${courier_fee} · {eta_minutes}m ETA",
+      "response_template": "Reserve BC-902 from Sister Store #3 & backfill {backfill_minutes}m ({net_capacity_display} est. net)"
+    },
+    {
+      "scenario": "transfer_above_75",
+      "ro_id": "RO #4821",
+      "label": "Expensive transfer (> $75)",
+      "badge": "MGR GATE",
+      "tone": "amber",
+      "category": "approval",
+      "promised_completion_minutes": 390,
+      "promised_clock": "17:00",
+      "store_overrides": {
+        "STORE-03": { "courier_fee": 92.0, "eta_minutes": 45 }
+      },
+      "short_template": "${courier_fee} transfer · Manager Gate",
+      "response_template": "Hold reservation & require Service Manager approval before dispatch"
+    },
+    {
+      "scenario": "uncertain_reservation",
+      "ro_id": "RO #4821",
+      "label": "Uncertain reservation",
+      "badge": "RECONCILE",
+      "tone": "amber",
+      "category": "reconciliation",
+      "promised_completion_minutes": 390,
+      "promised_clock": "17:00",
+      "short_template": "Provider timeout · Hold stock",
+      "response_template": "Hold local stock & require status lookup / reconciliation before retry"
+    },
+    {
+      "scenario": "no_feasible_schedule",
+      "ro_id": "RO #4821",
+      "label": "Infeasible schedule",
+      "badge": "NO SAFE PLAN",
+      "tone": "crimson",
+      "category": "infeasible",
+      "promised_completion_minutes": 390,
+      "promised_clock": "17:00",
+      "short_template": "Preserve schedule",
+      "response_template": "No safe plan: preserve existing schedule & escalate to advisor"
+    },
+    {
+      "scenario": "no_stock_sisters",
+      "ro_id": "RO #4821",
+      "label": "No sister store stock",
+      "badge": "FALLBACK",
+      "tone": "stone",
+      "category": "fallback",
+      "short_template": "Vendor OEM Quote",
+      "response_template": "Vendor fallback quote + next-day ETA + advisor handoff"
+    },
+    {
+      "scenario": "outdated_inventory",
+      "ro_id": "RO #4821",
+      "label": "Stale inventory cache",
+      "badge": "REVALIDATE",
+      "tone": "stone",
+      "category": "diagnostics",
+      "short_template": "Live SKU Check",
+      "response_template": "Revalidate live SKU count before placing reservation"
+    },
+    {
+      "scenario": "duplicate_reservation",
+      "ro_id": "RO #4821",
+      "label": "Duplicate booking race",
+      "badge": "ATOMIC LOCK",
+      "tone": "emerald",
+      "category": "diagnostics",
+      "short_template": "10m TTL Lock",
+      "response_template": "Atomic row-level lock prevents double reservation"
+    },
+    {
+      "scenario": "safety_critical_vip",
+      "ro_id": "RO #4840",
+      "label": "VIP / Safety-critical",
+      "badge": "VIP SLA",
+      "tone": "accent",
+      "category": "vip",
+      "short_template": "Bay SLA Lock",
+      "response_template": "Priority escalation & lock bay SLA for immediate install"
+    },
+    {
+      "scenario": "arc_api_unavailable",
+      "ro_id": "RO #4821",
+      "label": "Provider 503 outage",
+      "badge": "DLQ RETRY",
+      "tone": "crimson",
+      "category": "diagnostics",
+      "short_template": "Retry + DLQ",
+      "response_template": "Exponential retry + dead-letter queue + ops alert"
+    }
+  ]
+}

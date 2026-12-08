@@ -10,6 +10,7 @@ ScenarioType = Literal[
     "outdated_inventory",
     "duplicate_reservation",
     "transfer_above_75",
+    "uncertain_reservation",
     "safety_critical_vip",
     "no_feasible_schedule",
     "arc_api_unavailable",
@@ -42,6 +43,22 @@ class ResolveRequest(BaseModel):
     custom_labour_rate: Optional[float] = Field(default=None, ge=50.0, le=500.0)
     custom_courier_fee: Optional[float] = Field(default=None, ge=0.0, le=300.0)
     custom_eta_minutes: Optional[int] = Field(default=None, ge=10, le=240)
+    vehicle_movable: bool = True
+    required_lift_type: Optional[str] = Field(default=None, max_length=64)
+    tech_breaks: List[BusyInterval] = Field(default_factory=list, max_length=10)
+    movement_minutes: int = Field(default=5, ge=0, le=60)
+    eta_uncertainty_minutes: int = Field(default=15, ge=0, le=90)
+    protect_eta_uncertainty: bool = False
+    objective: Literal[
+        "protect_promise_then_earliest_finish",
+        "protect_promise_then_net_capacity",
+        "net_capacity",
+        "earliest_completion",
+        "lowest_transfer_cost",
+        "delay_resilient",
+    ] = "protect_promise_then_earliest_finish"
+    tenant_id: Optional[str] = Field(default=None, max_length=64)
+    store_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class ManagerAuthRequest(BaseModel):
@@ -49,9 +66,33 @@ class ManagerAuthRequest(BaseModel):
     approver_id: str = Field(default="MGR-T1-409 (K. Dutta)", min_length=2, max_length=64)
 
 
+class AuthSessionRequest(BaseModel):
+    pin: str = Field(..., min_length=1, max_length=64)
+    role: Literal["ADVISOR", "MANAGER"] = "ADVISOR"
+    account_id: Optional[str] = Field(default=None, max_length=64)
+
+
 class ManagerDecisionRequest(BaseModel):
     approver_id: str = Field(default="MGR-T1-409 (K. Dutta)", min_length=2, max_length=64)
     comment: Optional[str] = Field(default=None, max_length=300)
+    expected_plan_version: Optional[int] = Field(default=None, ge=1)
+
+
+class ReplanRequest(BaseModel):
+    courier_eta_minutes: int = Field(..., ge=5, le=300)
+    courier_cost_usd: Optional[float] = Field(default=None, ge=0.0, le=400.0)
+    reason: str = Field(default="Courier ETA update", min_length=3, max_length=300)
+    expected_plan_version: Optional[int] = Field(default=None, ge=1)
+    objective: Optional[
+        Literal[
+            "protect_promise_then_earliest_finish",
+            "protect_promise_then_net_capacity",
+            "net_capacity",
+            "earliest_completion",
+            "lowest_transfer_cost",
+            "delay_resilient",
+        ]
+    ] = None
 
 
 class CopilotRequest(BaseModel):
@@ -100,14 +141,39 @@ class ResolutionResult(BaseModel):
     part_id: str
     scenario: str
     outcome: str
+    lifecycle_stage: str = "PROPOSED"
     guardrail_triggered: str
     decision_latency_ms: int
     decision_latency_display: str
     requires_manager_approval: bool
     lock_id: Optional[str] = None
+    operation_id: Optional[str] = None
+    provider_reference: Optional[str] = None
+    integration_mode: str = "simulated"
     lock_ttl_seconds: Optional[int] = None
     selected_store: Optional[Dict[str, Any]] = None
     ranked_options: List[Dict[str, Any]] = []
+    supplier_plans: List[Dict[str, Any]] = []
+    alternative_plans: List[Dict[str, Any]] = []
+    infeasibility_options: List[Dict[str, Any]] = []
+    decision_priorities: List[str] = []
+    selection_summary: str = ""
+    plan_version: int = 1
+    parent_run_id: Optional[str] = None
+    what_changed: Optional[Dict[str, Any]] = None
+    changed_assignments_count: int = 0
+    schedule_change_penalty_usd: float = 0.0
+    tenant_id: str = "TENANT-DEMO"
+    store_id: str = "STORE-01"
+    store_timezone: str = "America/Los_Angeles"
+    projected_completion_clock: Optional[str] = None
+    worst_case_completion_clock: Optional[str] = None
+    promised_clock: Optional[str] = None
+    promise_preserved: bool = False
+    promise_preserved_under_uncertainty: bool = False
+    backfill_minutes: int = 0
+    backfill_jobs_count: int = 0
+    eta_uncertainty_minutes: int = 0
     before_loss_usd: float
     gross_recovered_usd: float
     courier_cost_usd: float
@@ -115,7 +181,7 @@ class ResolutionResult(BaseModel):
     net_saved_usd: float
     estimate_only: bool = True
     dispatch_status: str = "NOT_DISPATCHED"
-    economics_basis: str = "Scheduled primary-bay backfill during transit, valued at labor rate, minus courier and 5-minute staging estimate. Not realized revenue or profit."
+    economics_basis: str = "Estimated capacity value from proposed primary-bay backfill during transit, valued at labor rate, minus courier and staging estimates. Not realized revenue or profit."
     schedule_before: List[Dict[str, Any]]
     schedule_after: List[Dict[str, Any]]
     timeline: List[Dict[str, Any]]

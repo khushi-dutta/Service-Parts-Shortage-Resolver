@@ -1,6 +1,6 @@
 import { money } from "../presentation";
 import React from "react";
-import { Activity, Cpu, Moon, ShieldAlert, Sun, TrendingUp } from "lucide-react";
+import { Activity, Moon, ShieldAlert, Sun, TrendingUp, Wrench } from "lucide-react";
 
 export function CommandRail({
   activeView,
@@ -20,7 +20,7 @@ export function CommandRail({
           <div className="brand-mark">SR</div>
           <div>
             <div className="brand-name">Shortage Resolver</div>
-            <div className="brand-sub">Fixed-Ops Command</div>
+            <div className="brand-sub">Advisor Decision Desk</div>
           </div>
         </div>
 
@@ -31,38 +31,19 @@ export function CommandRail({
             onClick={() => setActiveView("console")}
           >
             <span className="rail-btn-left">
-              <Activity size={15} className="rail-btn-icon" /> Recovery Console
+              <Activity size={15} className="rail-btn-icon" /> Recovery Workspace
             </span>
             <span className="rail-count">{resolution?.bay_id || "BAY-04"}</span>
           </button>
 
           <button
-            className={`rail-btn ${activeView === "orchestration" ? "active" : ""}`}
-            onClick={() => setActiveView("orchestration")}
+            className={`rail-btn ${activeView === "floor" ? "active" : ""}`}
+            onClick={() => setActiveView("floor")}
           >
             <span className="rail-btn-left">
-              <Cpu size={15} className="rail-btn-icon" /> LangGraph &amp; Bays
+              <Wrench size={15} className="rail-btn-icon" /> Shop Floor &amp; Stock
             </span>
             <span className="rail-count">{dashboard?.bays?.length ?? 20}</span>
-          </button>
-
-          <button
-            className={`rail-btn ${activeView === "guardrails" ? "active" : ""}`}
-            onClick={() => setActiveView("guardrails")}
-          >
-            <span className="rail-btn-left">
-              <ShieldAlert size={15} className="rail-btn-icon" /> Chaos &amp; Guardrails
-            </span>
-            <span
-              className="rail-count"
-              style={
-                pendingApprovals > 0
-                  ? { color: "var(--amber)", borderColor: "var(--amber-border)" }
-                  : undefined
-              }
-            >
-              {pendingApprovals > 0 ? `${pendingApprovals} hold` : "8"}
-            </span>
           </button>
 
           <button
@@ -74,9 +55,28 @@ export function CommandRail({
             </span>
             <span className="rail-count">${Math.round(econOutput.recMid / 1000)}K</span>
           </button>
+
+          <button
+            className={`rail-btn ${activeView === "diagnostics" ? "active" : ""}`}
+            onClick={() => setActiveView("diagnostics")}
+          >
+            <span className="rail-btn-left">
+              <ShieldAlert size={15} className="rail-btn-icon" /> Diagnostics
+            </span>
+            <span
+              className="rail-count"
+              style={
+                pendingApprovals > 0
+                  ? { color: "var(--amber)", borderColor: "var(--amber-border)" }
+                  : undefined
+              }
+            >
+              {pendingApprovals > 0 ? `${pendingApprovals} hold` : "Trace"}
+            </span>
+          </button>
         </nav>
 
-        <div className="rail-section-label">Fixed-Ops Health</div>
+        <div className="rail-section-label">Shop Health</div>
         <div className="rail-status-card" style={{ display: "flex", flexDirection: "column", gap: 9 }}>
           <div>
             <div className="rail-health-row">
@@ -112,7 +112,7 @@ export function CommandRail({
           </div>
 
           <div className="rail-health-row" style={{ paddingTop: 2 }}>
-            <span style={{ color: "var(--ink-muted)" }}>CSI Risk</span>
+            <span style={{ color: "var(--ink-muted)" }}>Promise Risk</span>
             <strong
               style={{
                 fontFamily: "var(--font-mono)",
@@ -140,7 +140,7 @@ export function CommandRail({
             {money(dashboard?.cumulative_net_saved_usd)}
           </div>
           <div style={{ fontSize: 11, color: "var(--ink-faint)", marginTop: 2 }}>
-            Local audit trail · {dashboard?.total_audit_runs ?? dashboard?.audit_logs?.length ?? 0} runs
+            Modeled estimate · {dashboard?.total_audit_runs ?? dashboard?.audit_logs?.length ?? 0} runs
           </div>
         </div>
 

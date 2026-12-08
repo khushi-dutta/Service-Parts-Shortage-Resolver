@@ -188,7 +188,7 @@ export function NetRecoveryWaterfallChart({ resolution }) {
         </span>
         <span className="chart-legend-item">
           <span className="chart-legend-swatch" style={{ background: "var(--emerald)" }} />
-          Net Protected Margin
+          Net Estimated Capacity
         </span>
       </div>
     </div>
@@ -753,8 +753,8 @@ export function AuditTelemetryCharts({ auditLogs = [] }) {
       <div className="card">
         <div className="card-header">
           <div>
-            <div className="card-eyebrow">CUMULATIVE PROTECTED MARGIN ($)</div>
-            <div className="card-subtitle">Running net savings across audited recovery runs</div>
+            <div className="card-eyebrow">CUMULATIVE ESTIMATED NET CAPACITY ($)</div>
+            <div className="card-subtitle">Running modeled capacity estimate across audited runs</div>
           </div>
           <span className="badge badge-accent">
             +${ordered[ordered.length - 1]?.cumulative?.toFixed(0) || "0"} Total

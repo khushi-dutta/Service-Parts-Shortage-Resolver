@@ -1,80 +1,137 @@
 import { test, expect } from "@playwright/test";
 
-test("smoke: run resolver, toggle Custom Shortage Lab, switch views, and open Copilot", async ({
-  page,
-}) => {
-  const auth = await page.request.post("/api/auth/manager-session", { data: { pin: process.env.MANAGER_PIN || "e2e-only-manager-pin" } });
-  expect(auth.ok()).toBeTruthy();
-  const { access_token } = await auth.json();
-  await page.request.post("/api/reset", { headers: { Authorization: `Bearer ${access_token}` } });
+const MANAGER_PIN = process.env.MANAGER_PIN || "e2e-only-manager-pin";
+const ADVISOR_PIN = process.env.ADVISOR_PIN || "e2e-only-advisor-pin";
+
+async function signInUi(page, role, pin) {
   await page.goto("/");
-
-  await expect(
-    page.getByRole("heading", { name: /Service Bay Recovery Console · RO #4821/i })
-  ).toBeVisible();
-
-  // 1. Run Resolver
-  await page.getByRole("button", { name: /Run Resolver/i }).click();
-  await expect(page.getByText(/AUTONOMOUS_RECOVERED/i).first()).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText(/Demo catalog match/i).first()).toBeVisible();
-
-  await page.getByRole("button", { name: "Book demo courier" }).click();
-  await page.getByRole("button", { name: "Queue demo customer update" }).click();
-  await page.getByRole("button", { name: "Simulate delivery receipt" }).click();
-  await expect(page.getByText(/Message reference.*DELIVERED/)).toBeVisible();
-  await page.reload();
-  await expect(page.getByText(/Message reference.*DELIVERED/)).toBeVisible();
-
-  // 2. Toggle Custom Shortage Lab
-  await page.getByRole("button", { name: /Custom Shortage Lab/i }).click();
-  await expect(page.getByRole("button", { name: /Solve Custom/i })).toBeVisible();
-  await page.getByRole("button", { name: /Hide Custom Lab/i }).click();
-
-  // 3. Switch views: LangGraph & Bays, Chaos & Guardrails, Capacity Model
-  await page.getByRole("button", { name: /LangGraph & Bays/i }).click();
-  await expect(
-    page.getByRole("heading", { name: /Multi-Agent Orchestration & 20-Bay Floor/i })
-  ).toBeVisible();
-
-  await page.getByRole("button", { name: /Chaos & Guardrails/i }).click();
-  await expect(
-    page.getByRole("heading", { name: /Chaos Trigger, Concurrency Race & Audit Trail/i })
-  ).toBeVisible();
-
-  await page.getByRole("button", { name: /Capacity Model/i }).click();
-  await expect(
-    page.getByRole("heading", { name: /Dealership Economics & Network Scalability/i })
-  ).toBeVisible();
-
-  // 4. Open Copilot Drawer
-  await page.getByRole("button", { name: /Copilot/i }).click();
-  await expect(page.getByRole("dialog", { name: /Service Advisor Copilot/i })).toBeVisible();
-  await page.getByRole("button", { name: /Close Copilot/i }).click();
-});
-
-test("deadline demo protects the promise and waits for manager approval", async ({ page }) => {
-  const pin = process.env.MANAGER_PIN || "e2e-only-manager-pin";
-  const auth = await page.request.post("/api/auth/manager-session", { data: { pin } });
-  expect(auth.ok()).toBeTruthy();
-  const { access_token } = await auth.json();
-  const reset = await page.request.post("/api/reset", { headers: { Authorization: `Bearer ${access_token}` } });
-  expect(reset.ok()).toBeTruthy();
-
-  await page.goto("/");
-  await page.getByLabel("Manager PIN").fill(pin);
-  const login = page.waitForResponse(response => response.url().endsWith("/api/auth/manager-session"));
-  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByLabel("Sign-in Role").selectOption(role);
+  await page.getByLabel("Session PIN").fill(pin);
+  const login = page.waitForResponse((r) => r.url().endsWith("/api/auth/session"));
+  await page.getByRole("button", { name: /^Sign in$/i }).click();
   expect((await login).ok()).toBeTruthy();
-  await page.getByRole("button", { name: /deadline recovery demo/i }).click();
-  const approve = page.getByRole("button", { name: /approve dispatch.*92/i });
+}
+
+let cachedManagerToken = null;
+
+async function resetBackend(page) {
+  if (!cachedManagerToken) {
+    const auth = await page.request.post("/api/auth/manager-session", { data: { pin: MANAGER_PIN } });
+    expect(auth.ok()).toBeTruthy();
+    cachedManagerToken = (await auth.json()).access_token;
+  }
+  const reset = await page.request.post("/api/reset", { headers: { Authorization: `Bearer ${cachedManagerToken}` } });
+  expect(reset.ok()).toBeTruthy();
+}
+
+test("flagship: deadline recovery approval, fulfillment lifecycle, and reload persistence", async ({ page }) => {
+  await resetBackend(page);
+  await signInUi(page, "MANAGER", MANAGER_PIN);
+
+  await expect(page.getByRole("heading", { name: /Recovery Workspace · RO #4821/i })).toBeVisible();
+
+  // 1. Run Deadline recovery demo -> holds at Manager Gate
+  await page.getByRole("button", { name: /Deadline recovery demo/i }).click();
+  await expect(page.getByRole("heading", { name: /Bay 04 can finish by 13:45/i })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/70 minutes/i).first()).toBeVisible();
+
+  // Compare alternatives shows Store #2 misses 13:45 while Store #3 holds with $192.50 gross / +$86.75 net
+  await page.getByRole("button", { name: /Compare alternatives/i }).click();
+  await expect(page.getByText(/Misses/i).first()).toBeVisible();
+
+  // 2. Manager approves $92 transfer
+  const approve = page.getByRole("button", { name: /Approve dispatch.*92/i });
   await expect(approve).toBeVisible();
-  const result = page.waitForResponse(response => response.url().endsWith("/approve"));
+  const result = page.waitForResponse((r) => r.url().endsWith("/approve"));
   await approve.click();
   const response = await result;
   expect(response.ok()).toBeTruthy();
   const { resolution } = await response.json();
-  expect(resolution.schedule_after.filter(slot => slot.state === "BACKFILL_RUN")).toHaveLength(2);
-  expect(resolution.schedule_after.find(slot => slot.state === "COMPLETED").slot).toMatch(/13:45$/);
-  expect(resolution.gross_recovered_usd).toBe(110);
-  await expect(page.getByRole("button", { name: "Book demo courier" })).toBeVisible();
+  expect(resolution.schedule_after.filter((s) => s.state === "BACKFILL_RUN")).toHaveLength(2);
+  expect(resolution.schedule_after.find((s) => s.state === "PROPOSED_RESUME").slot).toMatch(/13:45$/);
+  expect(resolution.gross_recovered_usd).toBe(192.5);
+  expect(resolution.net_saved_usd).toBe(86.75);
+
+  // 3. Complete fulfillment lifecycle (courier dispatch -> customer update -> delivery -> completion)
+  await page.getByRole("button", { name: "Book demo courier" }).click();
+  await page.getByRole("button", { name: "Queue demo customer update" }).click();
+  await page.getByRole("button", { name: "Simulate delivery receipt" }).click();
+  await expect(page.getByText(/Message reference.*DELIVERED/)).toBeVisible();
+  await page.getByRole("button", { name: "Mark part delivered" }).click();
+  await page.getByRole("button", { name: "Complete repair" }).click();
+  await expect(page.getByText("REPAIR COMPLETED", { exact: true })).toBeVisible();
+
+  // 4. Reload page and verify persisted receipts and session survive
+  await page.reload();
+  await expect(page.getByText(/Message reference.*DELIVERED/)).toBeVisible();
+  await expect(page.getByText("REPAIR COMPLETED", { exact: true })).toBeVisible();
+});
+
+test("rejection, duplicate lock, uncertain reservation reconciliation, and navigation", async ({ page }) => {
+  await resetBackend(page);
+  await signInUi(page, "MANAGER", MANAGER_PIN);
+
+  // 1. Rejection flow releases lock & preserves schedule
+  await page.getByRole("button", { name: /Expensive transfer/i }).click();
+  const rejectBtn = page.getByRole("button", { name: /Reject & hold/i });
+  await expect(rejectBtn).toBeVisible({ timeout: 15_000 });
+  await rejectBtn.click();
+  await expect(page.getByText(/MANAGER_REJECTED_HOLD/i).first()).toBeVisible();
+
+  // 2. Uncertain reservation -> RECONCILE state -> Diagnostics reconciliation releases hold
+  await resetBackend(page);
+  await page.reload();
+  await page.getByRole("button", { name: /Uncertain reservation/i }).click();
+  await expect(page.getByText(/Reservation unconfirmed/i).first()).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: /Manual reconciliation in Diagnostics/i }).click();
+  await expect(page.getByRole("heading", { name: /Diagnostics, Locks & Audit Trail/i })).toBeVisible();
+
+  const holdSelect = page.getByLabel("Reservation hold");
+  const firstHoldOption = await holdSelect.locator("option").nth(1).getAttribute("value");
+  expect(firstHoldOption).toBeTruthy();
+  await holdSelect.selectOption(firstHoldOption);
+  await page.getByLabel("Provider reference").fill("DMS-CHK-902");
+  await page.getByLabel(/Verification evidence/i).fill("Verified with Sister Store 3 desk that no hold was recorded.");
+  await page.getByRole("button", { name: /Confirm no reservation and release hold/i }).click();
+  await expect(page.getByText(/Run a new recovery plan/i)).toBeVisible();
+
+  // 3. Duplicate booking race scenario in Diagnostics
+  await page.getByRole("button", { name: /Fire Simultaneous Requests/i }).click();
+  await expect(page.getByText(/LOCK_ACQUIRED/i).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(/RACE_BLOCKED_REROUTED/i).first()).toBeVisible();
+
+  // 4. Other views + Assistant drawer
+  await page.getByRole("button", { name: /Shop Floor & Stock/i }).click();
+  await expect(page.getByRole("heading", { name: /Shop Floor & 3-Store Inventory/i })).toBeVisible();
+  await page.getByRole("button", { name: /Capacity Model/i }).click();
+  await expect(page.getByRole("heading", { name: /Capacity Scenario Model/i })).toBeVisible();
+  await page.getByRole("button", { name: /Assistant/i }).click();
+  await expect(page.getByRole("dialog", { name: /Service Advisor Assistant/i })).toBeVisible();
+  await page.getByRole("button", { name: /Close Copilot/i }).click();
+
+  // 5. Delay-triggered replan on Recovery Workspace shows What changed diff (v1 -> v2)
+  await resetBackend(page);
+  await page.reload();
+  await page.getByRole("button", { name: /Recovery Workspace/i }).click();
+  await page.getByRole("button", { name: /Plan recovery/i }).first().click();
+  await expect(page.getByRole("button", { name: /Report \+25m delay & replan/i })).toBeVisible({ timeout: 15_000 });
+  const replanResp = page.waitForResponse((r) => r.url().includes("/replan"));
+  await page.getByRole("button", { name: /Report \+25m delay & replan/i }).click();
+  expect((await replanResp).ok()).toBeTruthy();
+  await expect(page.getByText(/What changed\? \(v1 → v2\)/i)).toBeVisible();
+  await expect(page.getByText(/Renewed approval required/i)).toBeVisible();
+});
+
+test("advisor role cannot approve >$75 transfers on the server", async ({ page }) => {
+  await resetBackend(page);
+  await signInUi(page, "ADVISOR", ADVISOR_PIN);
+
+  await page.getByRole("button", { name: /Expensive transfer/i }).click();
+  const approve = page.getByRole("button", { name: /Approve dispatch.*92/i });
+  await expect(approve).toBeVisible({ timeout: 15_000 });
+  const respPromise = page.waitForResponse((r) => r.url().endsWith("/approve"));
+  await approve.click();
+  const resp = await respPromise;
+  expect(resp.status()).toBe(403);
+  await expect(page.getByText(/Service Manager role required/i).first()).toBeVisible();
 });

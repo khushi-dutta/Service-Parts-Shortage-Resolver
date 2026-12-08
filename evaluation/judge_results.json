@@ -1,13 +1,13 @@
 {
-  "source": "Seven hand-authored synthetic scenarios, including an intentionally discriminating flagship",
+  "source": "Eight hand-authored synthetic scenarios (including flagship and spillover)",
   "baseline": "Longest ready job first, with the same fixed bookings, staging, supplier quote, ETA, backfill cutoff and customer promise",
   "clock": "Offsets in minutes from 10:30 local demo time; null completion means no plan",
   "timings": "Local compute time only; human decision time was not measured",
   "cases": [
     {
       "case": "Flagship: two jobs fill the wait",
-      "eta_minutes": 45,
-      "repair_duration_minutes": 150,
+      "eta_minutes": 75,
+      "repair_duration_minutes": 120,
       "promised_completion_offset": 195,
       "busy_intervals": [
         [
@@ -16,32 +16,32 @@
         ]
       ],
       "ready_job_minutes": [
-        25,
-        20,
-        20
+        45,
+        35,
+        35
       ],
       "baseline_completion_offset": 195,
       "resolver_completion_offset": 195,
       "baseline_backfill_slots": [
         [
           5,
-          30
+          50
         ]
       ],
       "resolver_backfill_slots": [
         [
           5,
-          25
+          40
         ],
         [
-          25,
-          45
+          40,
+          75
         ]
       ],
-      "baseline_transit_minutes": 25,
-      "resolver_transit_minutes": 40,
-      "baseline_compute_ms": 0.019,
-      "resolver_compute_ms": 2864.892,
+      "baseline_transit_minutes": 45,
+      "resolver_transit_minutes": 70,
+      "baseline_compute_ms": 0.017,
+      "resolver_compute_ms": 3.678,
       "transfer_quote_usd": 92
     },
     {
@@ -78,8 +78,8 @@
       ],
       "baseline_transit_minutes": 40,
       "resolver_transit_minutes": 40,
-      "baseline_compute_ms": 0.007,
-      "resolver_compute_ms": 2.473,
+      "baseline_compute_ms": 0.008,
+      "resolver_compute_ms": 2.292,
       "transfer_quote_usd": 92
     },
     {
@@ -118,8 +118,8 @@
       ],
       "baseline_transit_minutes": 18,
       "resolver_transit_minutes": 33,
-      "baseline_compute_ms": 0.007,
-      "resolver_compute_ms": 3.461,
+      "baseline_compute_ms": 0.008,
+      "resolver_compute_ms": 3.371,
       "transfer_quote_usd": 92
     },
     {
@@ -154,8 +154,8 @@
       ],
       "baseline_transit_minutes": 25,
       "resolver_transit_minutes": 25,
-      "baseline_compute_ms": 0.007,
-      "resolver_compute_ms": 2.864,
+      "baseline_compute_ms": 0.01,
+      "resolver_compute_ms": 4.911,
       "transfer_quote_usd": 92
     },
     {
@@ -174,8 +174,8 @@
       "resolver_backfill_slots": [],
       "baseline_transit_minutes": 0,
       "resolver_transit_minutes": 0,
-      "baseline_compute_ms": 0.002,
-      "resolver_compute_ms": 0.024,
+      "baseline_compute_ms": 0.003,
+      "resolver_compute_ms": 0.038,
       "transfer_quote_usd": 92
     },
     {
@@ -192,7 +192,7 @@
       "baseline_transit_minutes": 0,
       "resolver_transit_minutes": 0,
       "baseline_compute_ms": 0.003,
-      "resolver_compute_ms": 1.0,
+      "resolver_compute_ms": 1.299,
       "transfer_quote_usd": 92
     },
     {
@@ -227,9 +227,35 @@
       ],
       "baseline_transit_minutes": 34,
       "resolver_transit_minutes": 34,
-      "baseline_compute_ms": 0.007,
-      "resolver_compute_ms": 3.099,
+      "baseline_compute_ms": 0.009,
+      "resolver_compute_ms": 4.304,
       "transfer_quote_usd": 92
+    },
+    {
+      "case": "Cross-bay spillover rescues blocked bay",
+      "eta_minutes": 45,
+      "repair_duration_minutes": 120,
+      "promised_completion_offset": 195,
+      "busy_intervals": [
+        [
+          0,
+          195
+        ]
+      ],
+      "ready_job_minutes": [
+        30
+      ],
+      "baseline_completion_offset": null,
+      "spillover_capable_baseline_completion_offset": 165,
+      "resolver_completion_offset": 165,
+      "baseline_backfill_slots": [],
+      "resolver_backfill_slots": [],
+      "baseline_transit_minutes": 0,
+      "resolver_transit_minutes": 0,
+      "baseline_compute_ms": 0.01,
+      "resolver_compute_ms": 2.128,
+      "transfer_quote_usd": 18,
+      "cascaded_to_bay": "Bay 09"
     }
   ]
 }
