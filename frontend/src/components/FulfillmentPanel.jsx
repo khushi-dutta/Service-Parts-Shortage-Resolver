@@ -30,6 +30,7 @@ export function FulfillmentPanel({
   useEffect(() => {
     if (!showCompanion) return;
     let cancelled = false;
+    setQrInfo(null);
     apiJson(`/api/companion/${encodeURIComponent(targetRo)}/qr?origin=${encodeURIComponent(window.location.origin)}`, {
       token,
       role,
@@ -278,14 +279,18 @@ export function FulfillmentPanel({
                     📱 Phone Confirmed: {phoneConfirm.action}
                   </span>
                 )}
-                <a
-                  href={`/companion/${encodeURIComponent(targetRo)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="btn btn-sm"
-                >
-                  <ExternalLink size={11} /> Open Phone View
-                </a>
+                {qrInfo?.companion_path ? (
+                  <a
+                    href={qrInfo.companion_path}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="btn btn-sm"
+                  >
+                    <ExternalLink size={11} /> Open Phone View
+                  </a>
+                ) : (
+                  <span className="badge badge-stone">Signing customer link...</span>
+                )}
               </div>
             </div>
 

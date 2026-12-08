@@ -117,17 +117,40 @@ def test_five_judge_interactive_additions_end_to_end() -> None:
         assert d_stock.json()["selected_store"]["store_id"] == "STORE-02"
         assert d_stock.json()["what_changed"]["supplier_changed"] is True
 
-        # Priority 3: Phone Companion QR & Public Status Confirmation
-        qr = client.get("/api/companion/RO%20%234821/qr")
+        # Priority 3: Phone Companion QR & Scoped Customer Token Auth
+        assert client.get("/api/companion/RO%20%234821").status_code == 401
+        assert client.post("/api/companion/RO%20%234821/confirm", json={"action": "CONFIRM_ETA"}).status_code == 401
+        assert client.get("/api/companion/RO%20%234821/events").status_code == 401
+        with TestClient(app) as anon:
+            assert anon.get("/api/companion/RO%20%234821/qr").status_code == 401
+
+        qr = client.get("/api/companion/RO%20%234821/qr", headers=headers)
         assert qr.status_code == 200
-        assert qr.json()["svg_data_uri"].startswith("data:image/svg+xml;base64,")
-        conf = client.post("/api/companion/RO%20%234821/confirm", json={"action": "CONFIRM_ETA"})
+        qr_body = qr.json()
+        assert qr_body["svg_data_uri"].startswith("data:image/svg+xml;base64,")
+        comp_token = qr_body["companion_token"]
+        assert "?token=" in qr_body["companion_path"]
+
+        # Scoped token works for RO #4821, fails for RO #4840
+        conf = client.post(
+            f"/api/companion/RO%20%234821/confirm?token={comp_token}",
+            json={"action": "CONFIRM_ETA"},
+        )
         assert conf.status_code == 200
-        status = client.get("/api/companion/RO%20%234821")
+        status = client.get(f"/api/companion/RO%20%234821?token={comp_token}")
         assert status.status_code == 200
         assert status.json()["customer_confirmation"]["action"] == "CONFIRM_ETA"
 
-        # Priority 5: Custom Dealership CSV Import & Live Solve
+        wrong_ro = client.get(f"/api/companion/RO%20%234840?token={comp_token}")
+        assert wrong_ro.status_code == 403
+        wrong_ro_post = client.post(
+            f"/api/companion/RO%20%234840/confirm?token={comp_token}",
+            json={"action": "CONFIRM_ETA"},
+        )
+        assert wrong_ro_post.status_code == 403
+
+        # Priority 5: Custom Dealership CSV Import is Isolated & Preserved in Challenge
+        before_audits = client.get("/api/audit-logs", headers=headers).json()["total"]
         sample = client.get("/api/scenarios/sample-csv", headers=headers)
         assert sample.status_code == 200
         imp = client.post(
@@ -136,7 +159,33 @@ def test_five_judge_interactive_additions_end_to_end() -> None:
             headers=headers,
         )
         assert imp.status_code == 200
-        assert imp.json()["resolution"]["outcome"] == "AUTONOMOUS_RECOVERED"
+        imp_body = imp.json()
+        assert imp_body["isolated_sandbox"] is True
+        assert imp_body["sandbox_id"]
+        assert imp_body["resolution"]["outcome"] == "AUTONOMOUS_RECOVERED"
+
+        # Shared DB records (RO #4821 audits/locks/ROs) must remain untouched after CSV import
+        after_audits = client.get("/api/audit-logs", headers=headers).json()["total"]
+        assert after_audits == before_audits
+
+        # Challenge against imported CSV uses custom_shortage + sandbox inputs, not judge_case
+        csv_challenge = client.post(
+            "/api/challenge/compare",
+            json={
+                "ro_id": imp_body["primary_stalled_ro_id"],
+                "scenario": "custom_shortage",
+                "sandbox_id": imp_body["sandbox_id"],
+                "judge_store_id": "STORE-02",
+                "judge_bay_id": imp_body["bay_id"],
+                "judge_tech_id": "TECH-101",
+                "promised_completion_minutes": imp_body["promised_completion_minutes"],
+            },
+            headers=headers,
+        )
+        assert csv_challenge.status_code == 200
+        assert csv_challenge.json()["promised_clock"] == imp_body["promised_clock"]
+        assert csv_challenge.json()["judge_pick"]["feasible"] is False
+        assert csv_challenge.json()["popcorn_pick"]["feasible"] is True
 
 
 def test_stress_invalid_csv_impossible_deadline_repeat_actions_and_reset() -> None:
@@ -178,12 +227,114 @@ def test_stress_invalid_csv_impossible_deadline_repeat_actions_and_reset() -> No
         assert repeat_app.status_code == 409
 
         # 4. Reset restores clean baseline (no confirmations, clean inventory, default ROs)
-        client.post("/api/companion/RO%20%234821/confirm", json={"action": "CONFIRM_ETA"})
+        qr_tok = client.get("/api/companion/RO%20%234821/qr", headers=headers).json()["companion_token"]
+        assert client.post(f"/api/companion/RO%20%234821/confirm?token={qr_tok}", json={"action": "CONFIRM_ETA"}).status_code == 200
         rst = client.post("/api/reset", headers=headers)
         assert rst.status_code == 200
         dash = client.get("/api/dashboard", headers=headers).json()
         assert dash["companion_confirmations"] == {}
         assert dash["total_audit_runs"] == 0
+
+
+def test_review_hardening_auth_double_booking_and_companion_token_expiry() -> None:
+    import jwt as pyjwt
+    from app.security import issue_session_token, _get_auth_secret_key
+
+    rate_limiter.reset()
+    mgr_headers = {"Authorization": "Bearer " + issue_manager_token("4090")["access_token"]}
+    adv_headers = {"Authorization": "Bearer " + issue_session_token("2040", role="ADVISOR")["access_token"]}
+
+    with TestClient(app) as client:
+        client.post("/api/reset", headers=mgr_headers)
+
+        # 1. Advisor cannot run destructive/manager-only CSV import (403); unauth is 401
+        sample_csv = client.get("/api/scenarios/sample-csv", headers=adv_headers).json()["csv_text"]
+        assert client.post("/api/scenarios/import-csv", json={"csv_text": sample_csv}, headers=adv_headers).status_code == 403
+        with TestClient(app) as anon:
+            assert anon.post("/api/scenarios/import-csv", json={"csv_text": sample_csv}).status_code == 401
+
+        # 2. Beat Popcorn detects selected technician's existing commitment (TECH-03 busy on BAY-07 RO #4840 11:00-13:30)
+        double_booked = client.post(
+            "/api/challenge/compare",
+            json={
+                "ro_id": "RO #4821",
+                "scenario": "judge_case",
+                "judge_store_id": "STORE-03",
+                "judge_bay_id": "BAY-04",
+                "judge_tech_id": "TECH-03",
+            },
+            headers=mgr_headers,
+        )
+        assert double_booked.status_code == 200
+        db_body = double_booked.json()
+        assert db_body["judge_pick"]["feasible"] is False
+        assert db_body["popcorn_pick"]["feasible"] is True
+
+        # 3. Expired companion JWT rejected with 401
+        expired_tok = pyjwt.encode(
+            {
+                "sub": "companion:RO #4821",
+                "token_type": "companion",
+                "scope": "customer_companion",
+                "ro_id": "RO #4821",
+                "tenant_id": "TENANT-DEMO",
+                "iat": 1000,
+                "exp": 1001,
+            },
+            _get_auth_secret_key(),
+            algorithm="HS256",
+        )
+        assert client.get(f"/api/companion/RO%20%234821?token={expired_tok}").status_code == 401
+        assert client.get(f"/api/companion/RO%20%234821/events?token={expired_tok}").status_code == 401
+
+
+def test_companion_sse_filters_events_by_ro_and_tenant() -> None:
+    import asyncio
+    import json
+    from app.events import event_bus
+    from app.main import stream_companion_events
+
+    class _FakeRequest:
+        def __init__(self) -> None:
+            self.checks = 0
+
+        async def is_disconnected(self) -> bool:
+            self.checks += 1
+            return self.checks > 4
+
+    async def _collect():
+        req = _FakeRequest()
+        resp = await stream_companion_events(
+            ro_id="RO #4821",
+            request=req,
+            claims={"ro_id": "RO #4821", "tenant_id": "TENANT-DEMO", "sandbox_id": ""},
+        )
+        gen = resp.body_iterator
+        first = await anext(gen)
+        # Publish unrelated RO event, cross-tenant event, then matching RO event
+        event_bus.publish("COMPANION_UPDATE", {"ro_id": "RO #4840", "tenant_id": "TENANT-DEMO", "action": "OTHER_RO"})
+        event_bus.publish("COMPANION_UPDATE", {"ro_id": "RO #4821", "tenant_id": "TENANT-WEST", "action": "OTHER_TENANT"})
+        event_bus.publish("COMPANION_UPDATE", {"ro_id": "RO #4821", "tenant_id": "TENANT-DEMO", "action": "CONFIRM_ETA"})
+
+        chunks = [first]
+        async for item in gen:
+            chunks.append(item)
+            if "CONFIRM_ETA" in item:
+                break
+        return chunks
+
+    lines = asyncio.run(_collect())
+    joined = "".join(lines)
+    assert "COMPANION_CONNECTED" in joined
+    assert "OTHER_RO" not in joined
+    assert "OTHER_TENANT" not in joined
+    assert "CONFIRM_ETA" in joined
+    data_events = [
+        json.loads(line[6:])
+        for line in lines
+        if line.startswith("data: ")
+    ]
+    assert all(evt.get("ro_id") == "RO #4821" for evt in data_events)
 
 
 def test_vpic_includes_recall_metadata_for_seeded_vin(monkeypatch) -> None:

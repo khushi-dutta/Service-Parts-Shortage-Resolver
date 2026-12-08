@@ -14,6 +14,15 @@ from .solver import JobCandidate, SpilloverBayOption, fmt_clock, solve_bay_sched
 from .sustainability import compute_courier_sustainability, get_circular_listings
 
 
+def _window_end_offset(scheduled_window: str) -> Optional[int]:
+    try:
+        _, end_clk = (scheduled_window or "").replace("–", "-").split("-")
+        h, m = map(int, end_clk.strip().split(":"))
+        return max(30, min(390, (h * 60 + m) - 630))
+    except Exception:
+        return None
+
+
 def run_beat_popcorn_challenge(
     db: Session,
     *,
@@ -24,6 +33,7 @@ def run_beat_popcorn_challenge(
     judge_tech_id: str,
     allow_circular: bool = False,
     tenant_id: str = "TENANT-DEMO",
+    promised_completion_minutes: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Compare a manual judge pick (supplier + bay + tech) vs Popcorn's CP-SAT joint solver on identical inputs."""
     ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id, RepairOrder.tenant_id == tenant_id).first()
@@ -39,9 +49,21 @@ def run_beat_popcorn_challenge(
         raise ValueError(f"Technician {judge_tech_id} not found")
 
     spec = get_scenario_spec(scenario)
-    promised_minutes = int(spec.get("promised_completion_minutes", 390)) if spec else 390
-    eff_duration = int(spec.get("repair_duration_minutes", ro.duration_minutes)) if spec else ro.duration_minutes
-    unavailable = [tuple(iv) for iv in (spec.get("unavailable_intervals") or [])] if spec else []
+    if spec:
+        promised_minutes = int(spec.get("promised_completion_minutes", 390))
+        if promised_completion_minutes is not None:
+            promised_minutes = min(promised_minutes, int(promised_completion_minutes))
+        eff_duration = int(spec.get("repair_duration_minutes", ro.duration_minutes))
+        unavailable = [tuple(iv) for iv in (spec.get("unavailable_intervals") or [])]
+    else:
+        win_end = _window_end_offset(ro.scheduled_window)
+        promised_minutes = (
+            int(promised_completion_minutes)
+            if promised_completion_minutes is not None
+            else (win_end if win_end is not None else 390)
+        )
+        eff_duration = ro.duration_minutes
+        unavailable = []
 
     stalled_ro = JobCandidate(
         ro_id=ro.id,
@@ -88,6 +110,7 @@ def run_beat_popcorn_challenge(
                 priority=r.priority,
                 same_day_sla=r.same_day_sla,
                 labour_rate=r.labour_rate,
+                promised_completion_minutes=_window_end_offset(r.scheduled_window) or 390,
             )
             for r in rows
         ]
@@ -133,11 +156,14 @@ def run_beat_popcorn_challenge(
         .all()
     )
 
-    def _busy_for(target_bay: ServiceBay) -> List[tuple[int, int]]:
+    def _busy_for(target_bay: ServiceBay, tech_id: Optional[str] = None) -> List[tuple[int, int]]:
+        effective_tech_id = tech_id if tech_id is not None else target_bay.assigned_tech_id
         ivs: List[tuple[int, int]] = []
         for order in commitments:
             booked = bays_by_id.get(order.bay_id)
-            if order.bay_id == target_bay.id or (booked and booked.assigned_tech_id == target_bay.assigned_tech_id):
+            same_bay = order.bay_id == target_bay.id
+            same_tech = bool(effective_tech_id and booked and booked.assigned_tech_id == effective_tech_id)
+            if same_bay or same_tech:
                 try:
                     s_clk, e_clk = order.scheduled_window.replace("–", "-").split("-")
                     def _off(clk: str) -> int:
@@ -157,7 +183,7 @@ def run_beat_popcorn_challenge(
     judge_eta = int(judge_opt["eta_minutes"]) if judge_opt else 95
     judge_fee = float(judge_opt["courier_fee"]) if judge_opt else 0.0
     judge_fleet = compute_courier_sustainability(judge_store_id, float(judge_opt.get("distance_miles", 0.0)) if judge_opt else 0.0)
-    judge_busy = [*_busy_for(bay), *(unavailable if bay.id == ro.bay_id else [])]
+    judge_busy = [*_busy_for(bay, tech_id=judge_tech_id), *(unavailable if bay.id == ro.bay_id else [])]
 
     judge_solver = None
     if not failure_reasons:
@@ -206,7 +232,7 @@ def run_beat_popcorn_challenge(
                 )
             )
 
-    vin_fit = verify_vin_fitment(ro.required_part_id, ro.vehicle, ro.vin, ro.id)
+    vin_fit = verify_vin_fitment(ro.required_part_id, ro.vehicle, ro.vin, ro.id, tenant_id=tenant_id)
     joint = evaluate_supplier_plans(
         candidate_options=options,
         vin_fitment=vin_fit,

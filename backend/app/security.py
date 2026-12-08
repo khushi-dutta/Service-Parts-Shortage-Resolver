@@ -233,6 +233,88 @@ def _decode_manager_jwt(token: str) -> Optional[str]:
     return decoded["user_id"]
 
 
+def issue_companion_token(
+    ro_id: str,
+    tenant_id: str = "TENANT-DEMO",
+    sandbox_id: Optional[str] = None,
+    expires_in: int = 86400,
+) -> Dict[str, Any]:
+    """Issue a signed, expiring HS256 token scoped strictly to one customer repair order."""
+    clean_ro = (ro_id or "").strip()
+    if not clean_ro:
+        raise HTTPException(status_code=400, detail="Repair order ID is required.")
+    now_ts = int(time.time())
+    ttl = max(60, min(604800, int(expires_in)))
+    claims: Dict[str, Any] = {
+        "sub": f"companion:{clean_ro}",
+        "token_type": "companion",
+        "scope": "customer_companion",
+        "ro_id": clean_ro,
+        "tenant_id": tenant_id,
+        "iat": now_ts,
+        "exp": now_ts + ttl,
+    }
+    if sandbox_id:
+        claims["sandbox_id"] = sandbox_id
+    token = jwt.encode(claims, _get_auth_secret_key(), algorithm="HS256")
+    if isinstance(token, bytes):
+        token = token.decode("utf-8")
+    return {
+        "token": token,
+        "ro_id": clean_ro,
+        "tenant_id": tenant_id,
+        "expires_in": ttl,
+    }
+
+
+def verify_companion_token(
+    expected_ro_id: str,
+    authorization: Optional[str] = None,
+    query_token: Optional[str] = None,
+) -> Dict[str, str]:
+    """Verify a signed, non-expired customer companion token scoped to expected_ro_id."""
+    raw_token = ""
+    if authorization:
+        auth_val = authorization.strip()
+        if auth_val.lower().startswith("bearer "):
+            raw_token = auth_val[7:].strip()
+    if not raw_token and query_token:
+        raw_token = query_token.strip()
+
+    if not raw_token:
+        raise HTTPException(
+            status_code=401,
+            detail="Signed customer companion token required. Open the link from your QR code or advisor.",
+        )
+    try:
+        payload = jwt.decode(raw_token, _get_auth_secret_key(), algorithms=["HS256"])
+    except jwt.ExpiredSignatureError as exc:
+        raise HTTPException(
+            status_code=401,
+            detail="Customer companion link has expired. Request a new link from your advisor.",
+        ) from exc
+    except jwt.PyJWTError as exc:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid customer companion token.",
+        ) from exc
+
+    if payload.get("token_type") != "companion" or payload.get("scope") != "customer_companion":
+        raise HTTPException(status_code=403, detail="Token is not valid for customer companion access.")
+
+    token_ro = str(payload.get("ro_id") or "")
+    if token_ro != expected_ro_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Customer companion token is scoped to a different repair order.",
+        )
+    return {
+        "ro_id": token_ro,
+        "tenant_id": str(payload.get("tenant_id") or "TENANT-DEMO"),
+        "sandbox_id": str(payload.get("sandbox_id") or ""),
+    }
+
+
 def verify_authenticated_session(
     authorization: Optional[str] = None,
     query_token: Optional[str] = None,

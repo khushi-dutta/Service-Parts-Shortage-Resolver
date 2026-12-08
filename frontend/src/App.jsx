@@ -90,6 +90,8 @@ export default function App() {
 
   const [smsConfirmed, setSmsConfirmed] = useState(false);
   const [raceResult, setRaceResult] = useState(null);
+  const [importedScenario, setImportedScenario] = useState(null);
+  const [customPromiseMinutes, setCustomPromiseMinutes] = useState(null);
 
   const [customOpen, setCustomOpen] = useState(false);
   const [customForm, setCustomForm] = useState({
@@ -326,13 +328,22 @@ export default function App() {
             ];
           }
           if (customOverrides.promise) {
-            body.promised_completion_minutes = shiftOffset(customOverrides.promise);
+            const pMins = shiftOffset(customOverrides.promise);
+            body.promised_completion_minutes = pMins;
+            setCustomPromiseMinutes(pMins);
+          } else {
+            setCustomPromiseMinutes(null);
           }
           if (customOverrides.objective) {
             body.objective = customOverrides.objective;
           }
           if (customOverrides.vin) {
             body.vin = customOverrides.vin.trim();
+          }
+        } else {
+          setCustomPromiseMinutes(null);
+          if (scenario !== "custom_shortage") {
+            setImportedScenario(null);
           }
         }
         const data = await apiJson("/api/resolve", {
@@ -450,6 +461,8 @@ export default function App() {
       });
       setResolution(null);
       setSelectedRo("RO #4821");
+      setImportedScenario(null);
+      setCustomPromiseMinutes(null);
       setCustomOpen(false);
       setCopilotThreadId(createThreadId());
       setCopilotMessages([
@@ -575,6 +588,8 @@ export default function App() {
 
   const handleCsvImported = useCallback(
     async (data) => {
+      setImportedScenario(data || null);
+      setCustomPromiseMinutes(data?.promised_completion_minutes || null);
       if (data?.primary_stalled_ro_id) {
         setSelectedRo(data.primary_stalled_ro_id);
       }
@@ -723,7 +738,9 @@ export default function App() {
   const companionMatch =
     typeof window !== "undefined" ? window.location.pathname.match(/^\/companion\/(.+)$/) : null;
   if (companionMatch) {
-    return <PhoneCompanionView roId={companionMatch[1]} />;
+    const compTok =
+      typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("token") || "" : "";
+    return <PhoneCompanionView roId={companionMatch[1]} companionToken={compTok} />;
   }
 
   if (!sessionToken) {
@@ -863,6 +880,8 @@ export default function App() {
               onOpenCopilot={() => setCopilotOpen(true)}
               onGoToDiagnostics={() => setActiveView("diagnostics")}
               onCsvImported={handleCsvImported}
+              importedScenario={importedScenario}
+              customPromiseMinutes={customPromiseMinutes}
               token={sessionToken}
               role={userRole}
               refreshDashboard={fetchDashboard}

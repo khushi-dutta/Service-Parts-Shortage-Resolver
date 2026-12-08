@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Camera, CheckCircle2, Leaf, PhoneCall, Recycle, RefreshCw, Smartphone } from "lucide-react";
 
-export function PhoneCompanionView({ roId }) {
+export function PhoneCompanionView({ roId, companionToken: propToken }) {
   const [status, setStatus] = useState(null);
   const [loading, setLoading] = useState(true);
   const [confirming, setConfirming] = useState(false);
@@ -9,12 +9,29 @@ export function PhoneCompanionView({ roId }) {
   const [sseLive, setSseLive] = useState(false);
 
   const decodedRo = decodeURIComponent(roId || "RO #4821");
+  const companionToken =
+    propToken ||
+    (typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("token") || "" : "");
 
   const fetchStatus = useCallback(async () => {
+    if (!companionToken) {
+      setError("Signed customer companion link required. Scan the latest QR code from your service advisor.");
+      setLoading(false);
+      return;
+    }
     try {
-      const resp = await fetch(`/api/companion/${encodeURIComponent(decodedRo)}`);
+      const resp = await fetch(
+        `/api/companion/${encodeURIComponent(decodedRo)}?token=${encodeURIComponent(companionToken)}`
+      );
       if (!resp.ok) {
-        throw new Error(`Status ${resp.status}`);
+        let detail = `Status ${resp.status}`;
+        try {
+          const errJson = await resp.json();
+          if (errJson?.detail) detail = errJson.detail;
+        } catch {
+          // ignore
+        }
+        throw new Error(detail);
       }
       const data = await resp.json();
       setStatus(data);
@@ -24,17 +41,20 @@ export function PhoneCompanionView({ roId }) {
     } finally {
       setLoading(false);
     }
-  }, [decodedRo]);
+  }, [companionToken, decodedRo]);
 
   useEffect(() => {
     fetchStatus();
+    if (!companionToken) return undefined;
     const timer = setInterval(fetchStatus, 2500);
     return () => clearInterval(timer);
-  }, [fetchStatus]);
+  }, [companionToken, fetchStatus]);
 
   useEffect(() => {
-    if (typeof EventSource === "undefined") return undefined;
-    const es = new EventSource(`/api/companion/${encodeURIComponent(decodedRo)}/events`);
+    if (!companionToken || typeof EventSource === "undefined") return undefined;
+    const es = new EventSource(
+      `/api/companion/${encodeURIComponent(decodedRo)}/events?token=${encodeURIComponent(companionToken)}`
+    );
     es.onopen = () => setSseLive(true);
     es.onerror = () => setSseLive(false);
     es.onmessage = () => {
@@ -44,16 +64,23 @@ export function PhoneCompanionView({ roId }) {
       es.close();
       setSseLive(false);
     };
-  }, [decodedRo, fetchStatus]);
+  }, [companionToken, decodedRo, fetchStatus]);
 
   async function sendConfirm(action, note) {
+    if (!companionToken) {
+      setError("Signed customer companion link required.");
+      return;
+    }
     setConfirming(true);
     try {
-      const resp = await fetch(`/api/companion/${encodeURIComponent(decodedRo)}/confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, note }),
-      });
+      const resp = await fetch(
+        `/api/companion/${encodeURIComponent(decodedRo)}/confirm?token=${encodeURIComponent(companionToken)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action, note }),
+        }
+      );
       if (!resp.ok) throw new Error(`Confirm failed (${resp.status})`);
       await fetchStatus();
     } catch (err) {

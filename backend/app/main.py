@@ -33,7 +33,14 @@ from .apc_contracts import build_apc_contract_preview
 from .arc_client import get_arc_client, get_integration_mode
 from .benchmarking import INDUSTRY_BENCHMARKS, compute_cross_store_benchmarking
 from .challenge import run_beat_popcorn_challenge
-from .csv_importer import SAMPLE_DEALERSHIP_CSV, validate_and_import_dealership_csv
+from .csv_importer import (
+    SAMPLE_DEALERSHIP_CSV,
+    clear_csv_sandboxes,
+    find_csv_sandbox_for_ro,
+    find_csv_sandbox_for_run,
+    get_csv_sandbox,
+    validate_and_import_dealership_csv,
+)
 from .database import (
     AuditLog,
     DeadLetterEvent,
@@ -74,11 +81,13 @@ from .security import (
     enforce_auth_rate_limit,
     enforce_race_rate_limit,
     enforce_resolve_rate_limit,
+    issue_companion_token,
     issue_manager_token,
     issue_session_token,
     log_structured_event,
     verify_audit_chain,
     verify_authenticated_session,
+    verify_companion_token,
     verify_manager_auth,
 )
 from .seed import seed_database
@@ -145,10 +154,15 @@ async def add_security_headers(request: Request, call_next):
     request.state.request_id = request_id
     t0 = time.perf_counter()
 
+    _is_customer_companion_endpoint = (
+        request.url.path.startswith("/api/companion/")
+        and not request.url.path.endswith("/qr")
+    )
+
     if (
         request.url.path.startswith("/api/")
         and request.url.path not in _PUBLIC_API_PATHS
-        and not request.url.path.startswith("/api/companion/")
+        and not _is_customer_companion_endpoint
         and request.method != "OPTIONS"
     ):
         try:
@@ -217,6 +231,27 @@ def _scope_from_request(request: Optional[Request]) -> tuple[str, str]:
             str(sess.get("store_id") or "STORE-01"),
         )
     return ("TENANT-DEMO", "STORE-01")
+
+
+def _require_manager_role(
+    x_role: Optional[str] = Header(default=None, alias="X-Role"),
+    authorization: Optional[str] = Header(default=None, alias="Authorization"),
+    x_manager_auth: Optional[str] = Header(default=None, alias="X-Manager-Auth"),
+) -> str:
+    if not isinstance(authorization, (str, type(None))) and not isinstance(x_manager_auth, (str, type(None))):
+        role = (x_role or "MANAGER").strip().upper()
+        if role != "MANAGER":
+            raise HTTPException(
+                status_code=403,
+                detail="Service Manager role required to authorize, reject, import, or reset.",
+            )
+        return role
+
+    return verify_manager_auth(
+        authorization=authorization,
+        x_manager_auth=x_manager_auth,
+        x_role=x_role,
+    )
 
 
 @app.post("/api/auth/session")
@@ -450,7 +485,11 @@ def get_dashboard(
         },
         "cross_store_benchmarking": compute_cross_store_benchmarking(store_payloads),
         "industry_benchmarks": INDUSTRY_BENCHMARKS,
-        "companion_confirmations": dict(_COMPANION_CONFIRMATIONS),
+        "companion_confirmations": {
+            rid: rec
+            for (tid, rid), rec in _COMPANION_CONFIRMATIONS.items()
+            if tid == tenant_id
+        },
         "technicians": [
             {
                 "id": t.id,
@@ -623,7 +662,29 @@ def replan_shortage(
     _: None = Depends(enforce_resolve_rate_limit),
 ) -> ResolutionResult:
     tenant_id, store_id = _scope_from_request(request)
+    sandbox = find_csv_sandbox_for_run(tenant_id, run_id)
     try:
+        if sandbox:
+            with sandbox.SessionLocal() as sdb:
+                res = replan_shortage_workflow(
+                    db=sdb,
+                    run_id=run_id,
+                    courier_eta_minutes=req.courier_eta_minutes,
+                    courier_cost_usd=req.courier_cost_usd,
+                    reason=req.reason,
+                    expected_plan_version=req.expected_plan_version,
+                    objective=req.objective,
+                    disruption_type=req.disruption_type,
+                    absent_tech_id=req.absent_tech_id,
+                    stockout_store_id=req.stockout_store_id,
+                    allow_circular=req.allow_circular,
+                    tenant_id=tenant_id,
+                    store_id=store_id,
+                )
+                sandbox.run_ids.add(res.run_id)
+                if res.lock_id:
+                    sandbox.lock_ids.add(res.lock_id)
+                return res
         return replan_shortage_workflow(
             db=db,
             run_id=run_id,
@@ -665,6 +726,45 @@ def compare_challenge(
 ) -> Dict[str, Any]:
     tenant_id, _ = _scope_from_request(request)
     try:
+        if req.sandbox_id:
+            sandbox = get_csv_sandbox(tenant_id, req.sandbox_id)
+            if not sandbox:
+                raise HTTPException(status_code=404, detail=f"Imported sandbox {req.sandbox_id} not found or reset.")
+            with sandbox.SessionLocal() as sdb:
+                return run_beat_popcorn_challenge(
+                    db=sdb,
+                    ro_id=req.ro_id,
+                    scenario=req.scenario,
+                    judge_store_id=req.judge_store_id,
+                    judge_bay_id=req.judge_bay_id,
+                    judge_tech_id=req.judge_tech_id,
+                    allow_circular=req.allow_circular,
+                    tenant_id=tenant_id,
+                    promised_completion_minutes=req.promised_completion_minutes,
+                )
+
+        if req.scenario == "custom_shortage":
+            active_ro = (
+                db.query(RepairOrder)
+                .filter(RepairOrder.id == req.ro_id, RepairOrder.tenant_id == tenant_id)
+                .first()
+            )
+            if not active_ro:
+                sandbox = find_csv_sandbox_for_ro(tenant_id, req.ro_id)
+                if sandbox:
+                    with sandbox.SessionLocal() as sdb:
+                        return run_beat_popcorn_challenge(
+                            db=sdb,
+                            ro_id=req.ro_id,
+                            scenario=req.scenario,
+                            judge_store_id=req.judge_store_id,
+                            judge_bay_id=req.judge_bay_id,
+                            judge_tech_id=req.judge_tech_id,
+                            allow_circular=req.allow_circular,
+                            tenant_id=tenant_id,
+                            promised_completion_minutes=req.promised_completion_minutes,
+                        )
+
         return run_beat_popcorn_challenge(
             db=db,
             ro_id=req.ro_id,
@@ -674,6 +774,7 @@ def compare_challenge(
             judge_tech_id=req.judge_tech_id,
             allow_circular=req.allow_circular,
             tenant_id=tenant_id,
+            promised_completion_minutes=req.promised_completion_minutes,
         )
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -691,27 +792,34 @@ def get_sample_dealership_csv() -> Dict[str, str]:
 def import_dealership_csv(
     req: CsvImportRequest,
     request: Request,
-    db: Session = Depends(get_db),
+    _: str = Depends(_require_manager_role),
 ) -> Dict[str, Any]:
     tenant_id, store_id = _scope_from_request(request)
     try:
-        imported = validate_and_import_dealership_csv(db=db, csv_text=req.csv_text, tenant_id=tenant_id)
+        imported = validate_and_import_dealership_csv(db=None, csv_text=req.csv_text, tenant_id=tenant_id)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     resolution = None
     if req.auto_solve:
-        resolution = run_resolver_pipeline(
-            db=db,
-            ro_id=imported["primary_stalled_ro_id"],
-            part_id=imported["part_id"],
-            qty=1,
-            scenario="custom_shortage",
-            custom_bay_id=imported["bay_id"],
-            promised_completion_minutes=imported["promised_completion_minutes"],
-            tenant_id=tenant_id,
-            store_id=store_id,
-        ).model_dump()
+        sandbox = get_csv_sandbox(tenant_id, imported["sandbox_id"])
+        if sandbox:
+            with sandbox.SessionLocal() as sdb:
+                res = run_resolver_pipeline(
+                    db=sdb,
+                    ro_id=imported["primary_stalled_ro_id"],
+                    part_id=imported["part_id"],
+                    qty=1,
+                    scenario="custom_shortage",
+                    custom_bay_id=imported["bay_id"],
+                    promised_completion_minutes=imported["promised_completion_minutes"],
+                    tenant_id=tenant_id,
+                    store_id=store_id,
+                )
+                sandbox.run_ids.add(res.run_id)
+                if res.lock_id:
+                    sandbox.lock_ids.add(res.lock_id)
+                resolution = res.model_dump()
 
     return {
         **imported,
@@ -719,22 +827,34 @@ def import_dealership_csv(
     }
 
 
-_COMPANION_CONFIRMATIONS: Dict[str, Dict[str, Any]] = {}
+_COMPANION_CONFIRMATIONS: Dict[tuple[str, str], Dict[str, Any]] = {}
 
 
-def _build_companion_state(db: Session, ro_id: str) -> Dict[str, Any]:
-    ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id).first()
+def _require_companion_token(
+    ro_id: str,
+    token: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, str]:
+    return verify_companion_token(
+        expected_ro_id=ro_id,
+        authorization=authorization,
+        query_token=token,
+    )
+
+
+def _build_companion_state(db: Session, ro_id: str, tenant_id: str = "TENANT-DEMO") -> Dict[str, Any]:
+    ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id, RepairOrder.tenant_id == tenant_id).first()
     if not ro:
         raise HTTPException(status_code=404, detail=f"Repair order {ro_id} not found")
     latest_audit = (
         db.query(AuditLog)
-        .filter(AuditLog.ro_id == ro_id)
+        .filter(AuditLog.ro_id == ro_id, AuditLog.tenant_id == tenant_id)
         .order_by(AuditLog.id.desc())
         .first()
     )
     latest_lock = (
         db.query(InventoryLock)
-        .filter(InventoryLock.ro_id == ro_id)
+        .filter(InventoryLock.ro_id == ro_id, InventoryLock.tenant_id == tenant_id)
         .order_by(InventoryLock.created_at.desc())
         .first()
     )
@@ -794,14 +914,26 @@ def _build_companion_state(db: Session, ro_id: str) -> Dict[str, Any]:
         "courier_reference": fulfill.get("courier_id"),
         "mpi_note": f"Technician inspection confirmed {ro.required_part_id} replacement on {ro.bay_id}.",
         "circular_offer": circular[0] if circular else None,
-        "customer_confirmation": _COMPANION_CONFIRMATIONS.get(ro.id),
+        "customer_confirmation": _COMPANION_CONFIRMATIONS.get((tenant_id, ro.id)),
         "updated_at": utcnow().isoformat(),
     }
 
 
 @app.get("/api/companion/{ro_id}")
-def get_companion_status(ro_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
-    return _build_companion_state(db, ro_id)
+def get_companion_status(
+    ro_id: str,
+    claims: Dict[str, str] = Depends(_require_companion_token),
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    tenant_id = claims["tenant_id"]
+    sandbox_id = claims.get("sandbox_id") or ""
+    if sandbox_id:
+        sandbox = get_csv_sandbox(tenant_id, sandbox_id)
+        if not sandbox:
+            raise HTTPException(status_code=404, detail=f"Repair order {ro_id} scenario not found or reset")
+        with sandbox.SessionLocal() as sdb:
+            return _build_companion_state(sdb, ro_id, tenant_id=tenant_id)
+    return _build_companion_state(db, ro_id, tenant_id=tenant_id)
 
 
 @app.get("/api/companion/{ro_id}/qr")
@@ -809,12 +941,32 @@ def get_companion_qr(
     ro_id: str,
     request: Request,
     origin: Optional[str] = Query(default=None),
+    sandbox_id: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
+    tenant_id, _ = _scope_from_request(request)
+    used_sandbox_id: Optional[str] = None
+    ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id, RepairOrder.tenant_id == tenant_id).first()
+    if sandbox_id:
+        sb = get_csv_sandbox(tenant_id, sandbox_id)
+        if not sb or ro_id not in sb.ro_ids:
+            raise HTTPException(status_code=404, detail=f"Repair order {ro_id} not found in imported scenario")
+        used_sandbox_id = sb.sandbox_id
+    elif not ro:
+        sb = find_csv_sandbox_for_ro(tenant_id, ro_id)
+        if not sb:
+            raise HTTPException(status_code=404, detail=f"Repair order {ro_id} not found")
+        used_sandbox_id = sb.sandbox_id
+
+    tok_info = issue_companion_token(ro_id=ro_id, tenant_id=tenant_id, sandbox_id=used_sandbox_id)
+    companion_token = tok_info["token"]
+
     lan_ip = get_lan_ip()
     req_port = request.url.port or 8001
     scheme = request.url.scheme or "http"
     encoded_ro = quote(ro_id, safe="")
-    companion_path = f"/companion/{encoded_ro}"
+    encoded_tok = quote(companion_token, safe="")
+    companion_path = f"/companion/{encoded_ro}?token={encoded_tok}"
     lan_url = f"{scheme}://{lan_ip}:{req_port}{companion_path}"
     base = (origin or "").strip().rstrip("/")
     if not base or "127.0.0.1" in base or "localhost" in base:
@@ -823,6 +975,8 @@ def get_companion_qr(
         target_url = f"{base}{companion_path}"
     return {
         "ro_id": ro_id,
+        "companion_token": companion_token,
+        "expires_in": tok_info["expires_in"],
         "companion_path": companion_path,
         "lan_ip": lan_ip,
         "lan_url": lan_url,
@@ -835,26 +989,44 @@ def get_companion_qr(
 def confirm_from_companion(
     ro_id: str,
     req: CompanionConfirmRequest,
+    claims: Dict[str, str] = Depends(_require_companion_token),
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
-    ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id).first()
-    if not ro:
-        raise HTTPException(status_code=404, detail=f"Repair order {ro_id} not found")
-    record = {
-        "action": req.action,
-        "note": req.note or "Confirmed via Customer Mobile Companion",
-        "confirmed_at": utcnow().isoformat(),
-    }
-    _COMPANION_CONFIRMATIONS[ro_id] = record
-    if f"[Companion:{req.action}]" not in (ro.notes or ""):
-        ro.notes = f"{ro.notes} [Companion:{req.action}]".strip()
-        db.commit()
-    event_bus.publish("COMPANION_UPDATE", {"ro_id": ro_id, **record})
-    return {"status": "CONFIRMED", "ro_id": ro_id, **record}
+    tenant_id = claims["tenant_id"]
+    sandbox_id = claims.get("sandbox_id") or ""
+
+    def _apply(target_db: Session) -> Dict[str, Any]:
+        ro = target_db.query(RepairOrder).filter(RepairOrder.id == ro_id, RepairOrder.tenant_id == tenant_id).first()
+        if not ro:
+            raise HTTPException(status_code=404, detail=f"Repair order {ro_id} not found")
+        record = {
+            "action": req.action,
+            "note": req.note or "Confirmed via Customer Mobile Companion",
+            "confirmed_at": utcnow().isoformat(),
+        }
+        _COMPANION_CONFIRMATIONS[(tenant_id, ro_id)] = record
+        if f"[Companion:{req.action}]" not in (ro.notes or ""):
+            ro.notes = f"{ro.notes} [Companion:{req.action}]".strip()
+            target_db.commit()
+        event_bus.publish("COMPANION_UPDATE", {"ro_id": ro_id, "tenant_id": tenant_id, **record})
+        return {"status": "CONFIRMED", "ro_id": ro_id, **record}
+
+    if sandbox_id:
+        sb = get_csv_sandbox(tenant_id, sandbox_id)
+        if not sb:
+            raise HTTPException(status_code=404, detail=f"Repair order {ro_id} scenario not found or reset")
+        with sb.SessionLocal() as sdb:
+            return _apply(sdb)
+    return _apply(db)
 
 
 @app.get("/api/companion/{ro_id}/events")
-async def stream_companion_events(ro_id: str, request: Request):
+async def stream_companion_events(
+    ro_id: str,
+    request: Request,
+    claims: Dict[str, str] = Depends(_require_companion_token),
+):
+    tenant_id = claims["tenant_id"]
     sub_queue = event_bus.subscribe()
 
     async def _gen():
@@ -864,8 +1036,29 @@ async def stream_companion_events(ro_id: str, request: Request):
                 if await request.is_disconnected():
                     break
                 try:
-                    payload = sub_queue.get_nowait()
-                    yield f"data: {payload}\n\n"
+                    raw_payload = sub_queue.get_nowait()
+                    try:
+                        parsed = json.loads(raw_payload)
+                    except Exception:
+                        continue
+                    evt_type = parsed.get("event_type")
+                    data = parsed.get("data") if isinstance(parsed.get("data"), dict) else parsed
+                    evt_ro = data.get("ro_id") or parsed.get("ro_id")
+                    evt_tenant = data.get("tenant_id") if "tenant_id" in data else parsed.get("tenant_id")
+                    if evt_ro != ro_id:
+                        continue
+                    if evt_tenant is not None and evt_tenant != tenant_id:
+                        continue
+                    scoped_evt = {
+                        "event_type": evt_type,
+                        "ro_id": ro_id,
+                        "timestamp": parsed.get("timestamp"),
+                    }
+                    for field in ("lifecycle_stage", "action"):
+                        val = data.get(field) if field in data else parsed.get(field)
+                        if val is not None:
+                            scoped_evt[field] = val
+                    yield f"data: {json.dumps(scoped_evt)}\n\n"
                 except queue.Empty:
                     await asyncio.sleep(0.5)
                     yield ": keepalive\n\n"
@@ -1027,27 +1220,6 @@ def export_audit_logs(
         iter([buf.getvalue()]),
         media_type="text/csv",
         headers={"Content-Disposition": "attachment; filename=audit_log.csv"},
-    )
-
-
-def _require_manager_role(
-    x_role: Optional[str] = Header(default=None, alias="X-Role"),
-    authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    x_manager_auth: Optional[str] = Header(default=None, alias="X-Manager-Auth"),
-) -> str:
-    if not isinstance(authorization, (str, type(None))) and not isinstance(x_manager_auth, (str, type(None))):
-        role = (x_role or "MANAGER").strip().upper()
-        if role != "MANAGER":
-            raise HTTPException(
-                status_code=403,
-                detail="Service Manager role required to authorize or reject transfers above $75.",
-            )
-        return role
-
-    return verify_manager_auth(
-        authorization=authorization,
-        x_manager_auth=x_manager_auth,
-        x_role=x_role,
     )
 
 
@@ -1382,6 +1554,7 @@ def reset_simulation(db: Session = Depends(get_db), _: str = Depends(_require_ma
     seed_database(db, reset=True)
     _COMPANION_CONFIRMATIONS.clear()
     clear_imported_fitments()
+    clear_csv_sandboxes()
     event_bus.publish("SIMULATION_RESET", {"status": "reset"})
     return {"status": "reset", "message": "Dealership 3-store state reset to Bay 04 RO #4821 baseline."}
 

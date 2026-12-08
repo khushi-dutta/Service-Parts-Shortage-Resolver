@@ -16,7 +16,7 @@ from .database import (
 )
 
 
-def seed_database(db: Session, reset: bool = False) -> None:
+def seed_database(db: Session, reset: bool = False, tenant_id: str = "TENANT-DEMO") -> None:
     if reset:
         db.query(ReservationAttempt).delete()
         db.query(WorkflowThread).delete()
@@ -37,6 +37,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
     stores = [
         Store(
             id="STORE-01",
+            tenant_id=tenant_id,
             name="Tekion Flagship Store #1 (Local)",
             code="ST-01",
             is_primary=True,
@@ -47,6 +48,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
         ),
         Store(
             id="STORE-02",
+            tenant_id=tenant_id,
             name="Sister Store #2 (East Bay)",
             code="ST-02",
             is_primary=False,
@@ -57,6 +59,7 @@ def seed_database(db: Session, reset: bool = False) -> None:
         ),
         Store(
             id="STORE-03",
+            tenant_id=tenant_id,
             name="Sister Store #3 (Tri-Valley)",
             code="ST-03",
             is_primary=False,
@@ -70,10 +73,10 @@ def seed_database(db: Session, reset: bool = False) -> None:
 
     # Technicians
     techs = [
-        Technician(id="TECH-01", name="M. Vance", certifications="BRAKES,ADAS,EV_HV", hourly_rate=165.0),
-        Technician(id="TECH-02", name="R. Patel", certifications="BRAKES,SUSPENSION,POWERTRAIN", hourly_rate=165.0),
-        Technician(id="TECH-03", name="D. Morales", certifications="BRAKES,DIAGNOSTICS,ALIGNMENT,ADAS", hourly_rate=165.0),
-        Technician(id="TECH-04", name="S. Chen", certifications="POWERTRAIN,EV_HV,DIAGNOSTICS,BRAKES", hourly_rate=165.0),
+        Technician(id="TECH-01", tenant_id=tenant_id, store_id="STORE-01", name="M. Vance", certifications="BRAKES,ADAS,EV_HV", hourly_rate=165.0),
+        Technician(id="TECH-02", tenant_id=tenant_id, store_id="STORE-01", name="R. Patel", certifications="BRAKES,SUSPENSION,POWERTRAIN", hourly_rate=165.0),
+        Technician(id="TECH-03", tenant_id=tenant_id, store_id="STORE-01", name="D. Morales", certifications="BRAKES,DIAGNOSTICS,ALIGNMENT,ADAS", hourly_rate=165.0),
+        Technician(id="TECH-04", tenant_id=tenant_id, store_id="STORE-01", name="S. Chen", certifications="POWERTRAIN,EV_HV,DIAGNOSTICS,BRAKES", hourly_rate=165.0),
     ]
     db.add_all(techs)
     db.flush()
@@ -88,6 +91,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
         bays.append(
             ServiceBay(
                 id=f"BAY-{num:02d}",
+                tenant_id=tenant_id,
+                store_id="STORE-01",
                 bay_number=num,
                 label=f"Bay {num:02d}",
                 lift_type=lift,
@@ -232,6 +237,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
     ros = [
         RepairOrder(
             id="RO #4821",
+            tenant_id=tenant_id,
+            store_id="STORE-01",
             bay_id="BAY-04",
             vehicle="2024 Audi Q7 · 3.0T",
             vin="WA1VAAF77RD018421",
@@ -249,6 +256,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
         ),
         RepairOrder(
             id="RO #4829",
+            tenant_id=tenant_id,
+            store_id="STORE-01",
             bay_id="BAY-04",
             vehicle="2023 BMW X3 · xDrive30i",
             vin="5UX53DP08P9R14829",
@@ -266,6 +275,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
         ),
         RepairOrder(
             id="RO #4833",
+            tenant_id=tenant_id,
+            store_id="STORE-01",
             bay_id="BAY-04",
             vehicle="2024 Volvo XC60 · Recharge",
             vin="YV4H60RM5R1048330",
@@ -283,6 +294,8 @@ def seed_database(db: Session, reset: bool = False) -> None:
         ),
         RepairOrder(
             id="RO #4840",
+            tenant_id=tenant_id,
+            store_id="STORE-01",
             bay_id="BAY-07",
             vehicle="2025 Porsche Macan EV",
             vin="WP1AB2A56SLB44840",

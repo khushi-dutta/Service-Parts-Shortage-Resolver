@@ -1,18 +1,20 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
+import contextvars
 import json
 import os
 from pathlib import Path
 import sqlite3
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple, TypedDict
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple, TypedDict
 import uuid
 
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, StateGraph
 from langgraph.types import Command, interrupt
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from .arc_client import ArcApiOutageError, get_arc_client, get_integration_mode
 from .database import (
@@ -43,6 +45,19 @@ CHECKPOINT_DB_PATH = Path(
     os.getenv("CHECKPOINT_DB_PATH", str(Path(__file__).resolve().parent.parent / "popcorn_langgraph.db"))
 )
 _GRAPH_LOCK = threading.Lock()
+_ACTIVE_SESSION_FACTORY: contextvars.ContextVar[Optional[Callable[[], Session]]] = contextvars.ContextVar(
+    "_ACTIVE_SESSION_FACTORY", default=None
+)
+
+
+@contextmanager
+def _open_workflow_db() -> Generator[Session, None, None]:
+    factory = _ACTIVE_SESSION_FACTORY.get() or SessionLocal
+    session = factory()
+    try:
+        yield session
+    finally:
+        session.close()
 _CHECKPOINT_CONN = sqlite3.connect(str(CHECKPOINT_DB_PATH), check_same_thread=False)
 _CHECKPOINTER = SqliteSaver(_CHECKPOINT_CONN)
 
@@ -422,7 +437,7 @@ def _build_customer_sms(
 
 def _node_stall_detector(state: ResolverState) -> ResolverState:
     t0 = time.perf_counter()
-    with SessionLocal() as db:
+    with _open_workflow_db() as db:
         local_inv = (
             db.query(PartInventory)
             .filter(PartInventory.store_id == "STORE-01", PartInventory.part_id == state["part_id"])
@@ -471,6 +486,7 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
         vehicle=state["ro_vehicle"],
         vin=state.get("ro_vin"),
         ro_id=state["ro_id"],
+        tenant_id=state.get("tenant_id", "TENANT-DEMO"),
     )
     base_constraints = [
         *state.get("constraints_checked", []),
@@ -501,7 +517,7 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
             "steps": [*state.get("steps", []), step],
         }
 
-    with SessionLocal() as db:
+    with _open_workflow_db() as db:
         try:
             all_sister_options, stores_checked, revalidation_note = arc_client.fetch_sister_options(
                 db=db,
@@ -999,7 +1015,7 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
 
 def _node_manager_gate(state: ResolverState) -> ResolverState:
     """Stateful LangGraph HITL interrupt node pausing workflow for >$75 manager approval."""
-    with SessionLocal() as db:
+    with _open_workflow_db() as db:
         ro = db.query(RepairOrder).filter(RepairOrder.id == state["ro_id"]).first()
         if ro:
             ro.status = "PENDING_APPROVAL"
@@ -1057,7 +1073,7 @@ def _node_cp_sat_solver(state: ResolverState) -> ResolverState:
     scen = state["scenario"]
     best = state.get("selected_store") or {"eta_minutes": 45, "courier_fee": 18.0, "store_id": "STORE-03"}
 
-    with SessionLocal() as db:
+    with _open_workflow_db() as db:
         sched_inputs = _build_scheduling_inputs(db, state)
         solver_out = solve_bay_schedule(
             unavailable_intervals=sched_inputs["primary_unavailable"],
@@ -1349,7 +1365,7 @@ def _node_fallback_agent(state: ResolverState) -> ResolverState:
             {"badge": "HUMAN HANDOFF", "title": "Advisor Review", "detail": "Loaner & rescheduling queued"},
         ]
 
-    with SessionLocal() as db:
+    with _open_workflow_db() as db:
         lock = db.get(InventoryLock, state.get("lock_id")) if state.get("lock_id") else None
         if (
             scen != "duplicate_reservation"
@@ -1661,27 +1677,33 @@ def run_resolver_pipeline(
     }
 
     config = {"configurable": {"thread_id": run_id}}
-    with _GRAPH_LOCK:
-        raw_out = APP_GRAPH.invoke(initial_state, config=config)
-        is_interrupted = "__interrupt__" in raw_out
-        if is_interrupted:
-            snapshot = APP_GRAPH.get_state(config)
-            final_state: ResolverState = dict(snapshot.values)
-            exposure = float(round((effective_duration / 60.0) * effective_rate))
-            final_state["outcome"] = "PENDING_MANAGER_APPROVAL"
-            final_state["lifecycle_stage"] = "PENDING_APPROVAL"
-            final_state.setdefault("before_loss_usd", exposure)
-            final_state.setdefault(
-                "rationale",
-                f"Workflow {run_id} paused for Manager approval: transfer fee ${final_state.get('courier_cost_usd', 0):.0f} exceeds $75 threshold.",
-            )
-            final_state["constraints_checked"] = [
-                *final_state.get("constraints_checked", []),
-                "hitl_gate=courier_fee>$75",
-                f"workflow_thread={run_id} (PENDING_APPROVAL)",
-            ]
-        else:
-            final_state = dict(raw_out)
+    bind = db.get_bind()
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=bind, future=True) if bind is not None else SessionLocal
+    ctx_tok = _ACTIVE_SESSION_FACTORY.set(factory)
+    try:
+        with _GRAPH_LOCK:
+            raw_out = APP_GRAPH.invoke(initial_state, config=config)
+            is_interrupted = "__interrupt__" in raw_out
+            if is_interrupted:
+                snapshot = APP_GRAPH.get_state(config)
+                final_state: ResolverState = dict(snapshot.values)
+                exposure = float(round((effective_duration / 60.0) * effective_rate))
+                final_state["outcome"] = "PENDING_MANAGER_APPROVAL"
+                final_state["lifecycle_stage"] = "PENDING_APPROVAL"
+                final_state.setdefault("before_loss_usd", exposure)
+                final_state.setdefault(
+                    "rationale",
+                    f"Workflow {run_id} paused for Manager approval: transfer fee ${final_state.get('courier_cost_usd', 0):.0f} exceeds $75 threshold.",
+                )
+                final_state["constraints_checked"] = [
+                    *final_state.get("constraints_checked", []),
+                    "hitl_gate=courier_fee>$75",
+                    f"workflow_thread={run_id} (PENDING_APPROVAL)",
+                ]
+            else:
+                final_state = dict(raw_out)
+    finally:
+        _ACTIVE_SESSION_FACTORY.reset(ctx_tok)
 
     total_ms = max(1, int(round((time.perf_counter() - started_at) * 1000)))
     result = _state_to_result(db, final_state, ro, total_ms, interrupted=is_interrupted)
@@ -1773,16 +1795,22 @@ def resume_manager_gate_workflow(
 
     started_at = time.perf_counter()
     config = {"configurable": {"thread_id": thread_rec.run_id}}
-    with _GRAPH_LOCK:
-        snapshot = APP_GRAPH.get_state(config)
-        if not snapshot or not snapshot.values:
-            return None
-        final_state = dict(
-            APP_GRAPH.invoke(
-                Command(resume={"approved": approve, "approver_id": approver_id}),
-                config=config,
+    bind = db.get_bind()
+    factory = sessionmaker(autocommit=False, autoflush=False, bind=bind, future=True) if bind is not None else SessionLocal
+    ctx_tok = _ACTIVE_SESSION_FACTORY.set(factory)
+    try:
+        with _GRAPH_LOCK:
+            snapshot = APP_GRAPH.get_state(config)
+            if not snapshot or not snapshot.values:
+                return None
+            final_state = dict(
+                APP_GRAPH.invoke(
+                    Command(resume={"approved": approve, "approver_id": approver_id}),
+                    config=config,
+                )
             )
-        )
+    finally:
+        _ACTIVE_SESSION_FACTORY.reset(ctx_tok)
 
     ro = db.query(RepairOrder).filter(RepairOrder.id == thread_rec.ro_id).first()
     if not ro:
@@ -1813,6 +1841,8 @@ def resume_manager_gate_workflow(
         "MANAGER_DECISION",
         {
             "run_id": result.run_id,
+            "ro_id": result.ro_id,
+            "tenant_id": result.tenant_id,
             "lock_id": lock_id,
             "plan_version": result.plan_version,
             "outcome": result.outcome,

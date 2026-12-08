@@ -107,6 +107,8 @@ class ChallengeRequest(BaseModel):
     judge_bay_id: str = Field(default="BAY-04", pattern=r"^BAY-\d{2}$")
     judge_tech_id: str = Field(default="TECH-04", min_length=2, max_length=32)
     allow_circular: bool = False
+    sandbox_id: Optional[str] = Field(default=None, max_length=48)
+    promised_completion_minutes: Optional[int] = Field(default=None, ge=30, le=390)
 
 
 class CsvImportRequest(BaseModel):

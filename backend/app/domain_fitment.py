@@ -81,20 +81,23 @@ RO_DEFAULT_VIN_MAP: Dict[str, str] = {
 }
 
 _VIN_SAFE_ALPHABET = "0123456789ABCDEFGHJKLMNPRSTUVWXYZ"
-_CUSTOM_IMPORTED_FITMENTS: Dict[str, set[str]] = {}
+_CUSTOM_IMPORTED_FITMENTS: Dict[str, Dict[str, set[str]]] = {}
 
 
-def clear_imported_fitments() -> None:
-    """Clear any custom CSV-imported fitments on demo reset."""
-    _CUSTOM_IMPORTED_FITMENTS.clear()
+def clear_imported_fitments(tenant_id: Optional[str] = None) -> None:
+    """Clear custom CSV-imported fitments for one tenant or all tenants on demo reset."""
+    if tenant_id is None:
+        _CUSTOM_IMPORTED_FITMENTS.clear()
+    else:
+        _CUSTOM_IMPORTED_FITMENTS.pop(tenant_id, None)
 
 
-def register_imported_fitment(vehicle: str, part_id: str) -> None:
-    """Register a custom CSV-imported vehicle/part pair for local demo solving."""
+def register_imported_fitment(vehicle: str, part_id: str, tenant_id: str = "TENANT-DEMO") -> None:
+    """Register a custom CSV-imported vehicle/part pair scoped to a tenant."""
     vkey = (vehicle or "").strip().lower()
     pkey = (part_id or "").strip().upper()
     if vkey and pkey:
-        _CUSTOM_IMPORTED_FITMENTS.setdefault(vkey, set()).add(pkey)
+        _CUSTOM_IMPORTED_FITMENTS.setdefault(tenant_id, {}).setdefault(vkey, set()).add(pkey)
 
 
 def _deterministic_vin(vehicle: str, ro_id: str = "") -> str:
@@ -137,6 +140,7 @@ def verify_vin_fitment(
     vehicle: str,
     vin: Optional[str] = None,
     ro_id: str = "",
+    tenant_id: str = "TENANT-DEMO",
 ) -> Dict[str, Any]:
     """
     Verify OEM part fitment against vehicle VIN and return Fixed-Ops domain metadata
@@ -159,7 +163,7 @@ def verify_vin_fitment(
         )
         or any(
             key in vehicle.lower() and part_id in parts
-            for key, parts in _CUSTOM_IMPORTED_FITMENTS.items()
+            for key, parts in _CUSTOM_IMPORTED_FITMENTS.get(tenant_id, {}).items()
         )
     )
     fitment_verified = False

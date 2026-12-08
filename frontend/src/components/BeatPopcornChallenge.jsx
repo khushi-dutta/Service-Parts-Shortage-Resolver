@@ -7,9 +7,12 @@ export function BeatPopcornChallenge({
   dashboard,
   selectedRo,
   activeScenario,
+  importedScenario,
+  customPromiseMinutes,
   token,
   role,
 }) {
+  const isCustomCsv = activeScenario === "custom_shortage" && Boolean(importedScenario?.sandbox_context);
   const [storeId, setStoreId] = useState("STORE-02");
   const [bayId, setBayId] = useState("BAY-04");
   const [techId, setTechId] = useState("TECH-04");
@@ -17,36 +20,66 @@ export function BeatPopcornChallenge({
   const [result, setResult] = useState(null);
   const [error, setError] = useState("");
 
-  const stores = (dashboard?.stores || []).filter((s) => !s.is_primary);
-  const bays = (dashboard?.bays || []).slice(0, 10);
-  const techs = dashboard?.technicians || [
-    { id: "TECH-01", name: "M. Vance", certifications: ["BRAKES", "ADAS", "EV_HV"] },
-    { id: "TECH-02", name: "R. Patel", certifications: ["BRAKES", "SUSPENSION", "POWERTRAIN"] },
-    { id: "TECH-03", name: "D. Morales", certifications: ["BRAKES", "DIAGNOSTICS", "ALIGNMENT", "ADAS"] },
-    { id: "TECH-04", name: "S. Chen", certifications: ["POWERTRAIN", "EV_HV", "DIAGNOSTICS", "BRAKES"] },
-  ];
+  const rawStores = isCustomCsv
+    ? importedScenario.sandbox_context.stores || []
+    : dashboard?.stores || [];
+  const rawBays = isCustomCsv
+    ? importedScenario.sandbox_context.bays || []
+    : dashboard?.bays || [];
+  const rawTechs = isCustomCsv
+    ? importedScenario.sandbox_context.technicians || []
+    : dashboard?.technicians || [
+        { id: "TECH-01", name: "M. Vance", certifications: ["BRAKES", "ADAS", "EV_HV"] },
+        { id: "TECH-02", name: "R. Patel", certifications: ["BRAKES", "SUSPENSION", "POWERTRAIN"] },
+        { id: "TECH-03", name: "D. Morales", certifications: ["BRAKES", "DIAGNOSTICS", "ALIGNMENT", "ADAS"] },
+        { id: "TECH-04", name: "S. Chen", certifications: ["POWERTRAIN", "EV_HV", "DIAGNOSTICS", "BRAKES"] },
+      ];
+
+  const stores = rawStores.filter((s) => !s.is_primary);
+  const bays = rawBays.slice(0, 10);
+  const techs = rawTechs;
 
   useEffect(() => {
     setResult(null);
-  }, [selectedRo, activeScenario]);
+    if (isCustomCsv) {
+      if (importedScenario.bay_id) setBayId(importedScenario.bay_id);
+      if (rawTechs.length > 0 && !rawTechs.some((t) => t.id === techId)) {
+        setTechId(rawTechs[rawTechs.length - 1].id);
+      }
+      if (stores.length > 0 && !stores.some((s) => s.id === storeId)) {
+        setStoreId(stores[0].id);
+      }
+    }
+  }, [selectedRo, activeScenario, isCustomCsv, importedScenario]);
 
   async function runChallenge() {
     setRunning(true);
     setError("");
     try {
-      const scenarioToUse =
-        activeScenario && activeScenario !== "custom_shortage" ? activeScenario : "judge_case";
+      const scenarioToUse = activeScenario || "judge_case";
+      const body = {
+        ro_id: selectedRo,
+        scenario: scenarioToUse,
+        judge_store_id: storeId,
+        judge_bay_id: bayId,
+        judge_tech_id: techId,
+      };
+      if (isCustomCsv && importedScenario?.sandbox_id) {
+        body.sandbox_id = importedScenario.sandbox_id;
+      }
+      if (scenarioToUse === "custom_shortage") {
+        const promiseOverride =
+          customPromiseMinutes ??
+          (isCustomCsv ? importedScenario?.promised_completion_minutes : null);
+        if (promiseOverride) {
+          body.promised_completion_minutes = promiseOverride;
+        }
+      }
       const data = await apiJson("/api/challenge/compare", {
         method: "POST",
         token,
         role,
-        body: {
-          ro_id: selectedRo,
-          scenario: scenarioToUse,
-          judge_store_id: storeId,
-          judge_bay_id: bayId,
-          judge_tech_id: techId,
-        },
+        body,
       });
       setResult(data);
     } catch (err) {

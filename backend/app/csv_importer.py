@@ -1,25 +1,27 @@
-"""Custom Dealership CSV Scenario Validator & Importer (Priority 5)."""
+"""Custom Dealership CSV Scenario Validator & Importer (Priority 5, Sandbox-Isolated)."""
 from __future__ import annotations
 
 import csv
+from dataclasses import dataclass, field
 import io
-from typing import Any, Dict, List
+import threading
+from typing import Any, Dict, List, Optional, Tuple
+import uuid
 
-from sqlalchemy.orm import Session
+from sqlalchemy import create_engine
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
 
 from .database import (
-    AuditLog,
-    DeadLetterEvent,
-    InventoryLock,
+    Base,
     PartInventory,
     RepairOrder,
-    ReservationAttempt,
     ServiceBay,
     Store,
     Technician,
-    WorkflowThread,
 )
-from .domain_fitment import PART_FITMENT_CATALOG, PartFitmentSpec, VEHICLE_VIN_MAP, register_imported_fitment, resolve_vehicle_vin
+from .domain_fitment import register_imported_fitment, resolve_vehicle_vin
 from .seed import seed_database
 
 
@@ -49,12 +51,107 @@ def _parse_clock_offset(clock: str) -> int:
     return max(30, min(390, offset))
 
 
+@dataclass
+class IsolatedCsvSandbox:
+    sandbox_id: str
+    tenant_id: str
+    engine: Engine
+    SessionLocal: sessionmaker
+    primary_stalled_ro_id: str
+    promised_completion_minutes: int
+    promised_clock: str
+    part_id: str
+    bay_id: str
+    ro_ids: set[str] = field(default_factory=set)
+    run_ids: set[str] = field(default_factory=set)
+    lock_ids: set[str] = field(default_factory=set)
+
+
+_SANDBOX_LOCK = threading.Lock()
+_SANDBOX_REGISTRY: Dict[Tuple[str, str], IsolatedCsvSandbox] = {}
+_LATEST_SANDBOX_BY_TENANT: Dict[str, str] = {}
+_MAX_SANDBOXES_PER_TENANT = 8
+
+
+def _register_sandbox(sandbox: IsolatedCsvSandbox) -> None:
+    with _SANDBOX_LOCK:
+        _SANDBOX_REGISTRY[(sandbox.tenant_id, sandbox.sandbox_id)] = sandbox
+        _LATEST_SANDBOX_BY_TENANT[sandbox.tenant_id] = sandbox.sandbox_id
+        tenant_keys = [k for k in _SANDBOX_REGISTRY if k[0] == sandbox.tenant_id]
+        while len(tenant_keys) > _MAX_SANDBOXES_PER_TENANT:
+            oldest = tenant_keys.pop(0)
+            if oldest[1] == _LATEST_SANDBOX_BY_TENANT.get(sandbox.tenant_id):
+                continue
+            old = _SANDBOX_REGISTRY.pop(oldest, None)
+            if old:
+                old.engine.dispose()
+
+
+def get_csv_sandbox(tenant_id: str, sandbox_id: Optional[str] = None) -> Optional[IsolatedCsvSandbox]:
+    with _SANDBOX_LOCK:
+        sid = sandbox_id or _LATEST_SANDBOX_BY_TENANT.get(tenant_id)
+        if not sid:
+            return None
+        return _SANDBOX_REGISTRY.get((tenant_id, sid))
+
+
+def find_csv_sandbox_for_run(tenant_id: str, run_id: str) -> Optional[IsolatedCsvSandbox]:
+    with _SANDBOX_LOCK:
+        for (tid, _), sb in _SANDBOX_REGISTRY.items():
+            if tid == tenant_id and run_id in sb.run_ids:
+                return sb
+    return None
+
+
+def find_csv_sandbox_for_ro(tenant_id: str, ro_id: str) -> Optional[IsolatedCsvSandbox]:
+    with _SANDBOX_LOCK:
+        latest_id = _LATEST_SANDBOX_BY_TENANT.get(tenant_id)
+        if latest_id:
+            latest = _SANDBOX_REGISTRY.get((tenant_id, latest_id))
+            if latest and ro_id in latest.ro_ids:
+                return latest
+        for (tid, _), sb in reversed(list(_SANDBOX_REGISTRY.items())):
+            if tid == tenant_id and ro_id in sb.ro_ids:
+                return sb
+    return None
+
+
+def clear_csv_sandboxes(tenant_id: Optional[str] = None) -> None:
+    with _SANDBOX_LOCK:
+        if tenant_id is None:
+            for sb in _SANDBOX_REGISTRY.values():
+                sb.engine.dispose()
+            _SANDBOX_REGISTRY.clear()
+            _LATEST_SANDBOX_BY_TENANT.clear()
+        else:
+            keys = [k for k in _SANDBOX_REGISTRY if k[0] == tenant_id]
+            for k in keys:
+                sb = _SANDBOX_REGISTRY.pop(k, None)
+                if sb:
+                    sb.engine.dispose()
+            _LATEST_SANDBOX_BY_TENANT.pop(tenant_id, None)
+
+
+def _create_sandbox_session(tenant_id: str) -> Tuple[Engine, sessionmaker]:
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        future=True,
+    )
+    Base.metadata.create_all(bind=engine)
+    SessionCls = sessionmaker(autocommit=False, autoflush=False, bind=engine, future=True)
+    with SessionCls() as sdb:
+        seed_database(sdb, reset=False, tenant_id=tenant_id)
+    return engine, SessionCls
+
+
 def validate_and_import_dealership_csv(
-    db: Session,
+    db: Optional[Session],
     csv_text: str,
     tenant_id: str = "TENANT-DEMO",
 ) -> Dict[str, Any]:
-    """Validate a custom dealership CSV containing TECH, INVENTORY, and RO rows, then stage it."""
+    """Validate a custom dealership CSV and stage it inside an isolated per-tenant sandbox DB."""
     raw = (csv_text or "").strip()
     if not raw:
         raise ValueError("CSV content is empty.")
@@ -146,123 +243,161 @@ def validate_and_import_dealership_csv(
     if errors:
         raise ValueError(" | ".join(errors[:5]))
 
-    # Start from a clean baseline so 20 bays and 3 stores remain structurally valid
-    seed_database(db, reset=True)
+    # Stage exclusively inside an isolated in-memory sandbox DB; never delete shared/active DB rows
+    sandbox_id = f"CSV-{uuid.uuid4().hex[:10].upper()}"
+    sandbox_engine, SandboxSession = _create_sandbox_session(tenant_id)
 
-    # Apply imported technicians to bays
-    for t in tech_rows:
-        tech = db.query(Technician).filter(Technician.id == t["id"]).first()
-        if not tech:
-            tech = Technician(
-                id=t["id"],
-                tenant_id=tenant_id,
-                store_id="STORE-01",
-                name=t["name"],
-                certifications=t["certs"],
-                hourly_rate=165.0,
-            )
-            db.add(tech)
-        else:
-            tech.name = t["name"]
-            tech.certifications = t["certs"]
-        db.flush()
-        bay = db.query(ServiceBay).filter(ServiceBay.id == t["bay_id"]).first()
-        if bay:
-            bay.assigned_tech_id = tech.id
-
-    # Apply imported inventory & store ETA/fee updates
-    for inv_in in inv_rows:
-        pid = inv_in["part_id"]
-        if pid not in PART_FITMENT_CATALOG:
-            PART_FITMENT_CATALOG[pid] = PartFitmentSpec(
-                part_id=pid,
-                part_name=f"Imported Custom Part {pid}",
-                oem_part_number=f"CUST-{pid}",
-                core_charge_usd=0.0,
-                hazmat_class="NONE (DOT Exempt)",
-                hazmat_compliant=True,
-                platform_note="Custom CSV Imported Catalog",
-            )
-        row = (
-            db.query(PartInventory)
-            .filter(PartInventory.store_id == inv_in["store_id"], PartInventory.part_id == pid)
-            .first()
-        )
-        if not row:
-            row = PartInventory(
-                store_id=inv_in["store_id"],
-                part_id=pid,
-                part_name=f"Imported Custom Part {pid}",
-                cached_qty=inv_in["qty"],
-                live_qty=inv_in["qty"],
-                reserved_qty=0,
-                unit_cost=195.0,
-                safety_critical=False,
-            )
-            db.add(row)
-        else:
-            row.cached_qty = inv_in["qty"]
-            row.live_qty = inv_in["qty"]
-            row.reserved_qty = 0
-
-        if inv_in["store_id"] != "STORE-01" and inv_in["eta"] > 0:
-            st = db.query(Store).filter(Store.id == inv_in["store_id"]).first()
-            if st:
-                st.eta_minutes = inv_in["eta"]
-                st.courier_fee = inv_in["fee"]
-
-    # Clear any seeded ROs occupying the target bays so the imported CSV owns those bays cleanly
-    imported_bays = {r["bay_id"] for r in ro_rows}
-    if imported_bays:
-        db.query(RepairOrder).filter(
-            RepairOrder.tenant_id == tenant_id,
-            RepairOrder.bay_id.in_(imported_bays),
-        ).delete(synchronize_session=False)
-        db.flush()
-
-    # Determine primary stalled RO (first RO whose part has 0 local stock, else first RO)
     local_qty_by_part = {i["part_id"]: i["qty"] for i in inv_rows if i["store_id"] == "STORE-01"}
     primary_ro_in = next(
         (r for r in ro_rows if local_qty_by_part.get(r["part_id"], 0) == 0),
         ro_rows[0],
     )
 
-    for r in ro_rows:
-        is_primary = r["id"] == primary_ro_in["id"]
-        register_imported_fitment(r["vehicle"], r["part_id"])
-        vkey = r["vehicle"].strip().lower()
-        custom_vin = resolve_vehicle_vin(r["vehicle"], r["id"])
-        VEHICLE_VIN_MAP.setdefault(vkey, custom_vin)
-        ro_obj = RepairOrder(
-            id=r["id"],
-            tenant_id=tenant_id,
-            store_id="STORE-01",
-            bay_id=r["bay_id"],
-            vehicle=r["vehicle"],
-            vin=custom_vin,
-            customer_name="Custom CSV Customer",
-            required_part_id=r["part_id"],
-            required_qty=1,
-            required_cert=r["cert"],
-            duration_minutes=r["duration"],
-            scheduled_window=f"10:30–{r['promised_clock']}",
-            priority="STANDARD",
-            same_day_sla=True,
-            status="STALLED" if is_primary else "QUEUED",
-            labour_rate=165.0,
-            notes="Imported via Custom Dealership CSV",
-        )
-        db.merge(ro_obj)
-        if is_primary:
-            bay = db.query(ServiceBay).filter(ServiceBay.id == r["bay_id"]).first()
-            if bay:
-                bay.status = "STALLED"
-                bay.current_ro_id = r["id"]
+    try:
+        with SandboxSession() as sdb:
+            # Apply imported technicians to sandbox bays
+            for t in tech_rows:
+                tech = sdb.query(Technician).filter(Technician.id == t["id"]).first()
+                if not tech:
+                    tech = Technician(
+                        id=t["id"],
+                        tenant_id=tenant_id,
+                        store_id="STORE-01",
+                        name=t["name"],
+                        certifications=t["certs"],
+                        hourly_rate=165.0,
+                    )
+                    sdb.add(tech)
+                else:
+                    tech.name = t["name"]
+                    tech.certifications = t["certs"]
+                sdb.flush()
+                bay = sdb.query(ServiceBay).filter(ServiceBay.id == t["bay_id"]).first()
+                if bay:
+                    bay.assigned_tech_id = tech.id
 
-    db.commit()
+            # Apply imported inventory & store ETA/fee updates
+            for inv_in in inv_rows:
+                pid = inv_in["part_id"]
+                row = (
+                    sdb.query(PartInventory)
+                    .filter(PartInventory.store_id == inv_in["store_id"], PartInventory.part_id == pid)
+                    .first()
+                )
+                if not row:
+                    row = PartInventory(
+                        store_id=inv_in["store_id"],
+                        part_id=pid,
+                        part_name=f"Imported Custom Part {pid}",
+                        cached_qty=inv_in["qty"],
+                        live_qty=inv_in["qty"],
+                        reserved_qty=0,
+                        unit_cost=195.0,
+                        safety_critical=False,
+                    )
+                    sdb.add(row)
+                else:
+                    row.cached_qty = inv_in["qty"]
+                    row.live_qty = inv_in["qty"]
+                    row.reserved_qty = 0
+
+                if inv_in["store_id"] != "STORE-01" and inv_in["eta"] > 0:
+                    st = sdb.query(Store).filter(Store.id == inv_in["store_id"]).first()
+                    if st:
+                        st.eta_minutes = inv_in["eta"]
+                        st.courier_fee = inv_in["fee"]
+
+            # Clear seeded ROs occupying target bays inside this isolated sandbox only
+            imported_bays = {r["bay_id"] for r in ro_rows}
+            if imported_bays:
+                sdb.query(RepairOrder).filter(
+                    RepairOrder.tenant_id == tenant_id,
+                    RepairOrder.bay_id.in_(imported_bays),
+                ).delete(synchronize_session=False)
+                sdb.flush()
+
+            for r in ro_rows:
+                is_primary = r["id"] == primary_ro_in["id"]
+                register_imported_fitment(r["vehicle"], r["part_id"], tenant_id=tenant_id)
+                custom_vin = resolve_vehicle_vin(r["vehicle"], r["id"])
+                ro_obj = RepairOrder(
+                    id=r["id"],
+                    tenant_id=tenant_id,
+                    store_id="STORE-01",
+                    bay_id=r["bay_id"],
+                    vehicle=r["vehicle"],
+                    vin=custom_vin,
+                    customer_name="Custom CSV Customer",
+                    required_part_id=r["part_id"],
+                    required_qty=1,
+                    required_cert=r["cert"],
+                    duration_minutes=r["duration"],
+                    scheduled_window=f"10:30–{r['promised_clock']}",
+                    priority="STANDARD",
+                    same_day_sla=True,
+                    status="STALLED" if is_primary else "QUEUED",
+                    labour_rate=165.0,
+                    notes="Imported via Custom Dealership CSV (Isolated Sandbox)",
+                )
+                sdb.merge(ro_obj)
+                if is_primary:
+                    bay = sdb.query(ServiceBay).filter(ServiceBay.id == r["bay_id"]).first()
+                    if bay:
+                        bay.status = "STALLED"
+                        bay.current_ro_id = r["id"]
+
+            sdb.commit()
+
+            sandbox_stores = [
+                {
+                    "id": s.id,
+                    "name": s.name,
+                    "is_primary": s.is_primary,
+                    "courier_fee": s.courier_fee,
+                    "eta_minutes": s.eta_minutes,
+                }
+                for s in sdb.query(Store).filter(Store.tenant_id == tenant_id).order_by(Store.id).all()
+            ]
+            sandbox_bays = [
+                {
+                    "id": b.id,
+                    "label": b.label,
+                    "lift_type": b.lift_type,
+                    "status": b.status,
+                    "assigned_tech_id": b.assigned_tech_id,
+                }
+                for b in sdb.query(ServiceBay).filter(ServiceBay.tenant_id == tenant_id).order_by(ServiceBay.bay_number).all()
+            ]
+            sandbox_techs = [
+                {
+                    "id": t.id,
+                    "name": t.name,
+                    "certifications": [c.strip() for c in t.certifications.split(",") if c.strip()],
+                }
+                for t in sdb.query(Technician).filter(Technician.tenant_id == tenant_id).order_by(Technician.id).all()
+            ]
+    except Exception:
+        sandbox_engine.dispose()
+        raise
+
+    sandbox = IsolatedCsvSandbox(
+        sandbox_id=sandbox_id,
+        tenant_id=tenant_id,
+        engine=sandbox_engine,
+        SessionLocal=SandboxSession,
+        primary_stalled_ro_id=primary_ro_in["id"],
+        promised_completion_minutes=primary_ro_in["promised_offset"],
+        promised_clock=primary_ro_in["promised_clock"],
+        part_id=primary_ro_in["part_id"],
+        bay_id=primary_ro_in["bay_id"],
+        ro_ids={r["id"] for r in ro_rows},
+    )
+    _register_sandbox(sandbox)
 
     return {
         "valid": True,
+        "isolated_sandbox": True,
+        "sandbox_id": sandbox_id,
         "imported_counts": {
             "technicians": len(tech_rows),
             "inventory_rows": len(inv_rows),
@@ -273,4 +408,9 @@ def validate_and_import_dealership_csv(
         "promised_clock": primary_ro_in["promised_clock"],
         "part_id": primary_ro_in["part_id"],
         "bay_id": primary_ro_in["bay_id"],
+        "sandbox_context": {
+            "stores": sandbox_stores,
+            "bays": sandbox_bays,
+            "technicians": sandbox_techs,
+        },
     }

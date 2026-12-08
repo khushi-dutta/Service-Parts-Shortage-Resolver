@@ -160,11 +160,22 @@ test("judge additions: evidence panel, beat popcorn, live disruptions, phone com
   await page.getByRole("button", { name: /Store Stockout/i }).click();
   await expect(page.getByText(/Live stockout/i).first()).toBeVisible({ timeout: 15_000 });
 
-  // 4. Customer Companion QR + Live Phone Page Sync
+  // 4. Customer Companion QR + Signed Live Phone Page Sync
   await page.getByRole("button", { name: /Customer Companion Preview/i }).click();
   await expect(page.getByAltText(/QR code for RO #4821 phone companion/i)).toBeVisible({ timeout: 10_000 });
+  const phoneLink = page.getByRole("link", { name: /Open Phone View/i });
+  await expect(phoneLink).toBeVisible({ timeout: 10_000 });
+  const signedHref = await phoneLink.getAttribute("href");
+  expect(signedHref).toContain("?token=");
+
+  // Unsigned companion route is rejected with signed-link message
+  const unsignedPhone = await context.newPage();
+  await unsignedPhone.goto("/companion/RO%20%234821");
+  await expect(unsignedPhone.getByText(/Signed customer companion link required/i)).toBeVisible({ timeout: 10_000 });
+  await unsignedPhone.close();
+
   const phonePage = await context.newPage();
-  await phonePage.goto("/companion/RO%20%234821");
+  await phonePage.goto(signedHref);
   await expect(phonePage.getByText(/Popcorn Service Companion/i)).toBeVisible({ timeout: 10_000 });
   await phonePage.getByRole("button", { name: /Confirm .* Pickup Window/i }).click();
   await expect(phonePage.getByText(/Confirmed \(CONFIRM_ETA\)/i)).toBeVisible({ timeout: 10_000 });
@@ -173,9 +184,19 @@ test("judge additions: evidence panel, beat popcorn, live disruptions, phone com
   await page.getByRole("button", { name: /Customer Companion Preview/i }).click();
   await expect(page.getByText(/Phone Confirmed: CONFIRM_ETA/i)).toBeVisible({ timeout: 10_000 });
 
-  // 5. Custom Dealership CSV Import & Live Solve
+  // 5. Custom Dealership CSV Import & Live Solve + Beat Popcorn preserves custom_shortage
   await page.getByRole("button", { name: /Import Custom CSV/i }).click();
   await page.getByRole("button", { name: /Load Sample Custom EV Dealership CSV/i }).click();
   await page.getByRole("button", { name: /Validate & Solve CSV/i }).click();
   await expect(page.getByText(/Solved RO #9101/i)).toBeVisible({ timeout: 15_000 });
+  await page.getByRole("button", { name: /Close CSV Modal/i }).click();
+
+  await page.getByRole("button", { name: /Beat Popcorn Challenge/i }).click();
+  const customChallengeReq = page.waitForRequest((req) => req.url().includes("/api/challenge/compare") && req.method() === "POST");
+  await page.getByRole("button", { name: /Compare vs Popcorn/i }).click();
+  const reqBody = JSON.parse((await customChallengeReq).postData() || "{}");
+  expect(reqBody.scenario).toBe("custom_shortage");
+  expect(reqBody.ro_id).toBe("RO #9101");
+  expect(reqBody.sandbox_id).toBeTruthy();
+  await expect(page.getByText(/Holds 13:30/i)).toBeVisible({ timeout: 15_000 });
 });

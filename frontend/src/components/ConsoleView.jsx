@@ -29,6 +29,8 @@ export function ConsoleView({
   onOpenCopilot,
   onGoToDiagnostics,
   onCsvImported,
+  importedScenario,
+  customPromiseMinutes,
   token,
   role,
   refreshDashboard,
@@ -164,6 +166,8 @@ export function ConsoleView({
           dashboard={dashboard}
           selectedRo={selectedRo}
           activeScenario={resolution?.scenario || "judge_case"}
+          importedScenario={importedScenario}
+          customPromiseMinutes={customPromiseMinutes}
           token={token}
           role={role}
         />
