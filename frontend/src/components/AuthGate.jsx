@@ -16,7 +16,7 @@ export function AuthGate({ onAuthenticated, authError, loading }) {
       <label className="form-label">Workspace role<select className="select-input" aria-label="Sign-in Role" value={role} onChange={(e) => setRole(e.target.value)}>
         <option value="MANAGER">Service manager</option><option value="ADVISOR">Service advisor</option></select></label>
       <label className="form-label">{role === "MANAGER" ? "Manager PIN" : "Advisor PIN"}<div className="auth-input"><KeyRound size={16}/><input className="input-text" type="password" aria-label="Session PIN" placeholder="Enter your workspace PIN" autoComplete="current-password" value={pin} onChange={(e) => setPin(e.target.value)} /></div></label>
-      <p className="workspace-note" style={{ marginTop: 4, marginBottom: 10 }}>Demo PINs — Manager: <code>4090</code> · Advisor: <code>2040</code></p>
+      <p className="workspace-note" style={{ marginTop: 4, marginBottom: 10 }}>Demo PINs — Manager: <code>popcorn-demo-2026</code> · Advisor: <code>advisor-demo-2026</code></p>
       {authError && <p className="auth-error" role="alert">{authError}</p>}
       <button type="submit" className="btn btn-primary auth-submit" disabled={loading || !pin.trim()}>{loading ? "Signing in…" : "Sign in"}<ArrowRight size={16}/></button>
       <div className="auth-divider"><span>Or launch an instant demo</span></div>
