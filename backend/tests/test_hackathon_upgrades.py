@@ -202,23 +202,56 @@ def test_five_judge_interactive_additions_end_to_end() -> None:
 
 
 def test_qr_encoder_decodes_long_signed_companion_urls_without_truncation() -> None:
-    import numpy as np
-    from PIL import Image
-    import pyzbar.pyzbar as zbar
-    from app.qr_svg import _build_qr_matrix
+    from app.qr_svg import _VERSION_SPECS, _build_qr_matrix, _encode_data_codewords, render_qr_data_uri
     from app.security import issue_companion_token
 
     tok = issue_companion_token("RO #4821", tenant_id="TENANT-DEMO", sandbox_id="CSV-1234567890")["token"]
     signed_url = f"http://192.168.1.42:8001/companion/RO%20%234821?token={tok}"
-    assert len(signed_url) > 250
+    raw_bytes = signed_url.encode("utf-8")
+    assert len(raw_bytes) > 250
+
+    # Pure-Python ISO/IEC 18004 verification (no optional C/image libs required in CI)
+    ver, codewords = _encode_data_codewords(raw_bytes)
+    spec = next(s for s in _VERSION_SPECS if s[0] == ver)
+    ec_per_block, b_g1, d_g1, b_g2, d_g2 = spec[2], spec[3], spec[4], spec[5], spec[6]
+    # Reconstruct sequential data stream from interleaved RS blocks
+    blocks: list[list[int]] = [[] for _ in range(b_g1 + b_g2)]
+    idx = 0
+    for row_i in range(max(d_g1, d_g2 if b_g2 > 0 else 0)):
+        for b_i in range(b_g1 + b_g2):
+            limit = d_g1 if b_i < b_g1 else d_g2
+            if row_i < limit:
+                blocks[b_i].append(codewords[idx])
+                idx += 1
+    data_cw = [b for blk in blocks for b in blk]
+    bits = "".join(f"{byte:08b}" for byte in data_cw)
+    assert bits[:4] == "0100"  # Byte mode
+    cci_len = 8 if ver <= 9 else 16
+    decoded_len = int(bits[4 : 4 + cci_len], 2)
+    assert decoded_len == len(raw_bytes)
+    payload_start = 4 + cci_len
+    decoded_bytes = bytes(
+        int(bits[payload_start + i * 8 : payload_start + (i + 1) * 8], 2)
+        for i in range(decoded_len)
+    )
+    assert decoded_bytes == raw_bytes
 
     matrix = _build_qr_matrix(signed_url)
+    assert len(matrix) == ver * 4 + 17
+    assert render_qr_data_uri(signed_url).startswith("data:image/svg+xml;base64,")
+
+    # Optional cross-check with ZBar if installed locally
+    try:
+        import numpy as np
+        from PIL import Image
+        import pyzbar.pyzbar as zbar
+    except ImportError:
+        return
     arr = np.array([[0 if cell == 1 else 255 for cell in row] for row in matrix], dtype=np.uint8)
     arr = np.pad(arr, 4, constant_values=255)
     img = Image.fromarray(np.repeat(np.repeat(arr, 6, axis=0), 6, axis=1))
     decoded = zbar.decode(img)
-    assert decoded, "QR SVG must decode cleanly"
-    assert decoded[0].data.decode("utf-8") == signed_url
+    assert decoded and decoded[0].data.decode("utf-8") == signed_url
 
 
 def test_stress_invalid_csv_impossible_deadline_repeat_actions_and_reset() -> None:
