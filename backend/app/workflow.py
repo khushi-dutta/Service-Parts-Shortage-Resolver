@@ -37,6 +37,7 @@ from .planner import evaluate_supplier_plans
 from .scenarios import get_scenario_spec
 from .security import assign_audit_chain_hashes
 from .solver import JobCandidate, SpilloverBayOption, fmt_clock, solve_bay_schedule
+from .sustainability import build_resolution_sustainability, get_circular_listings
 
 CHECKPOINT_DB_PATH = Path(
     os.getenv("CHECKPOINT_DB_PATH", str(Path(__file__).resolve().parent.parent / "popcorn_langgraph.db"))
@@ -72,6 +73,7 @@ class ResolverState(TypedDict, total=False):
     eta_uncertainty_minutes: int
     protect_eta_uncertainty: bool
     objective: str
+    allow_circular: bool
     tenant_id: str
     store_id: str
     store_timezone: str
@@ -86,6 +88,7 @@ class ResolverState(TypedDict, total=False):
     changed_assignments_count: int
     alternative_plans: List[Dict[str, Any]]
     infeasibility_options: List[Dict[str, Any]]
+    decision_evidence: List[Dict[str, Any]]
     effective_duration: int
     effective_rate: float
     custom_courier_fee: Optional[float]
@@ -577,6 +580,16 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
             }
 
         in_stock_options = [opt for opt in all_sister_options if int(opt.get("live_avail", 0)) >= req_qty]
+        if not in_stock_options and state.get("allow_circular"):
+            circular_opts = get_circular_listings(req_part)
+            if circular_opts:
+                all_sister_options = circular_opts
+                in_stock_options = circular_opts
+                revalidation_note = (
+                    "Circular Reman Hub match (Theme 4): 0 new OEM sister stock; "
+                    "located Certified OEM Remanufactured unit across dealer network."
+                )
+                base_constraints = [*base_constraints, "circular_reman_rescue=True"]
         if not in_stock_options:
             step = {
                 "node": "02 · SOURCING AGENT",
@@ -610,7 +623,7 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
                 "steps": [*state.get("steps", []), step],
             }
 
-        # Apply optional replan ETA / courier overrides (e.g. post-approval courier delay update)
+        # Apply optional replan ETA / courier / stockout overrides (e.g. post-approval disruption)
         eta_overrides = state.get("eta_override_by_store") or {}
         if eta_overrides:
             updated_options = []
@@ -622,10 +635,43 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
                         merged["eta_minutes"] = int(ov["eta_minutes"])
                     if ov.get("courier_fee") is not None:
                         merged["courier_fee"] = float(ov["courier_fee"])
+                    if ov.get("live_avail") is not None:
+                        merged["live_avail"] = int(ov["live_avail"])
+                        if merged["live_avail"] <= 0:
+                            merged["stock_freshness"] = "Live stockout disruption — 0 units left"
                     updated_options.append(merged)
                 else:
                     updated_options.append(opt)
             all_sister_options = updated_options
+            if not any(int(opt.get("live_avail", 0)) >= req_qty for opt in all_sister_options):
+                if state.get("allow_circular"):
+                    circular_opts = get_circular_listings(req_part)
+                    if circular_opts:
+                        all_sister_options = circular_opts
+                        revalidation_note = "Circular Reman Hub rescue after sister-store stockout."
+                        base_constraints = [*base_constraints, "circular_reman_rescue=True"]
+                if not any(int(opt.get("live_avail", 0)) >= req_qty for opt in all_sister_options):
+                    return {
+                        **state,
+                        "route_to_fallback": True,
+                        "lifecycle_stage": "ESCALATED",
+                        "integration_mode": integ_mode,
+                        "guardrail_triggered": "Stockout disruption -> No remaining sister-store stock; vendor fallback opened",
+                        "vin_fitment": vin_fitment,
+                        "constraints_checked": base_constraints,
+                        "ranked_options": [],
+                        "supplier_plans": [],
+                        "selected_store": None,
+                        "decision_evidence": [
+                            {
+                                "category": "SUPPLIER_REJECTED",
+                                "status": "REJECTED",
+                                "title": "All New Sister Stock Exhausted",
+                                "statement": f"Live stockout left 0 new {req_part} units across sister stores.",
+                            }
+                        ],
+                        "steps": state.get("steps", []),
+                    }
 
         # Jointly evaluate every eligible supplier against the CP-SAT schedule it enables
         sched_inputs = _build_scheduling_inputs(db, state)
@@ -682,6 +728,7 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
                 "alternative_plans": joint.alternative_plans,
                 "infeasibility_options": joint.infeasibility_options,
                 "decision_priorities": joint.decision_priorities,
+                "decision_evidence": joint.decision_evidence,
                 "selection_summary": joint.selection_summary,
                 "selected_store": joint.selected_option,
                 "before_loss_usd": infeasible_solver.before_loss_usd if infeasible_solver else round((state["effective_duration"] / 60.0) * state["effective_rate"]),
@@ -708,8 +755,13 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
                 )
                 .first()
             )
-            inv_row = lock_inventory_row(db, best["store_id"], req_part)
-            remaining = (inv_row.live_qty - inv_row.reserved_qty) if inv_row else 0
+            is_circular_pick = best.get("part_condition") == "OEM_REMAN_CIRCULAR"
+            inv_row = None if is_circular_pick else lock_inventory_row(db, best["store_id"], req_part)
+            remaining = (
+                int(best.get("live_avail", 1))
+                if is_circular_pick
+                else ((inv_row.live_qty - inv_row.reserved_qty) if inv_row else 0)
+            )
 
             unresolved = (
                 db.query(InventoryLock)
@@ -846,7 +898,7 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
                 backfill_ro_ids_json=json.dumps(bf_ids),
                 expires_at=default_ttl_expiry(10),
             )
-            if inv_row:
+            if inv_row and not is_circular_pick:
                 inv_row.reserved_qty += req_qty
             db.add(lock)
             if requires_mgr:
@@ -863,7 +915,12 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
             raise
 
     guardrail = "Atomic inventory lock (10-min TTL hold) acquired"
-    if scen == "outdated_inventory":
+    if best.get("part_condition") == "OEM_REMAN_CIRCULAR":
+        guardrail = (
+            f"Circular Reman Rescue -> {best['certification']} @ {best['store_name']} "
+            f"(-${best.get('customer_savings_usd', 0):.0f} customer cost · -{best.get('total_co2_saved_kg', 0):.1f} kg CO2e)"
+        )
+    elif scen == "outdated_inventory":
         guardrail = "Inventory data outdated -> Revalidated live SKU count before reservation"
     elif requires_mgr:
         guardrail = f"Transfer cost above $75 (${best['courier_fee']:.0f}) -> Hold reservation; require Manager approval"
@@ -909,6 +966,7 @@ def _node_sourcing_agent(state: ResolverState) -> ResolverState:
         "alternative_plans": joint.alternative_plans,
         "infeasibility_options": joint.infeasibility_options,
         "decision_priorities": joint.decision_priorities,
+        "decision_evidence": joint.decision_evidence,
         "selection_summary": joint.selection_summary,
         "changed_assignments_count": best_solver.changed_assignments_count,
         "schedule_change_penalty_usd": best_solver.schedule_change_penalty_usd,
@@ -1471,6 +1529,12 @@ def _state_to_result(
         interrupted=interrupted,
         vin_fitment=final_state.get("vin_fitment"),
         cascaded_to_bay=final_state.get("cascaded_to_bay"),
+        sustainability=build_resolution_sustainability(
+            part_id=final_state["part_id"],
+            selected_store=final_state.get("selected_store"),
+            allow_circular=bool(final_state.get("allow_circular", False)),
+        ),
+        decision_evidence=final_state.get("decision_evidence", []),
     )
 
 
@@ -1496,6 +1560,7 @@ def run_resolver_pipeline(
     eta_uncertainty_minutes: int = 15,
     protect_eta_uncertainty: bool = False,
     objective: str = "protect_promise_then_earliest_finish",
+    allow_circular: bool = False,
     tenant_id: str = "TENANT-DEMO",
     store_id: str = "STORE-01",
     plan_version: int = 1,
@@ -1585,6 +1650,7 @@ def run_resolver_pipeline(
         "eta_uncertainty_minutes": eta_uncertainty_minutes,
         "protect_eta_uncertainty": protect_eta_uncertainty,
         "objective": objective,
+        "allow_circular": allow_circular,
         "effective_duration": effective_duration,
         "effective_rate": effective_rate,
         "custom_courier_fee": custom_courier_fee,
@@ -1645,6 +1711,7 @@ def run_resolver_pipeline(
         "eta_uncertainty_minutes": eta_uncertainty_minutes,
         "protect_eta_uncertainty": protect_eta_uncertainty,
         "objective": objective,
+        "allow_circular": allow_circular,
     }
 
     audit = AuditLog(
@@ -1760,11 +1827,15 @@ def resume_manager_gate_workflow(
 def replan_shortage_workflow(
     db: Session,
     run_id: str,
-    courier_eta_minutes: int,
+    courier_eta_minutes: Optional[int] = None,
     courier_cost_usd: Optional[float] = None,
     reason: str = "Courier ETA update",
     expected_plan_version: Optional[int] = None,
     objective: Optional[str] = None,
+    disruption_type: str = "courier_delay",
+    absent_tech_id: Optional[str] = None,
+    stockout_store_id: Optional[str] = None,
+    allow_circular: Optional[bool] = None,
     tenant_id: str = "TENANT-DEMO",
     store_id: str = "STORE-01",
 ) -> ResolutionResult:
@@ -1820,8 +1891,10 @@ def replan_shortage_workflow(
     prior_was_approved = bool(
         prior_lock and prior_lock.status in ("APPROVED", "RESERVED", "RECONCILED_RESERVED")
     )
+    eff_eta = int(courier_eta_minutes) if courier_eta_minutes is not None else (int(prior_lock.eta_minutes) if prior_lock else 45)
     material_eta_shift = bool(
-        prior_lock and abs(int(courier_eta_minutes) - int(prior_lock.eta_minutes)) >= 10
+        disruption_type in ("tech_absence", "stockout")
+        or (prior_lock and abs(eff_eta - int(prior_lock.eta_minutes)) >= 10)
     )
 
     # Safely cancel external provider reservation BEFORE releasing local stock hold.
@@ -1879,12 +1952,23 @@ def replan_shortage_workflow(
     default_promise = int(spec.get("promised_completion_minutes", 390)) if spec else 390
     preserved_promise = int(orig_params.get("promised_completion_minutes", default_promise))
 
-    eta_overrides = {
-        prior_store_id: {
-            "eta_minutes": int(courier_eta_minutes),
+    eta_overrides: Dict[str, Dict[str, Any]] = {}
+    force_primary_blocked = bool(orig_params.get("primary_bay_blocked", False))
+    eff_reason = reason
+    if disruption_type == "stockout":
+        target_out_store = stockout_store_id or prior_store_id
+        eta_overrides[target_out_store] = {"live_avail": 0}
+        if eff_reason == "Courier ETA update":
+            eff_reason = f"Live stockout at {target_out_store} (0 units left)"
+    elif disruption_type == "tech_absence":
+        force_primary_blocked = True
+        if eff_reason == "Courier ETA update":
+            eff_reason = f"Technician absence on {prior_bay_id} — cascading to certified spillover bay"
+    else:
+        eta_overrides[prior_store_id] = {
+            "eta_minutes": eff_eta,
             **({"courier_fee": float(courier_cost_usd)} if courier_cost_usd is not None else {}),
         }
-    }
 
     new_version = current_version + 1
     new_res = run_resolver_pipeline(
@@ -1899,7 +1983,7 @@ def replan_shortage_workflow(
         custom_courier_fee=orig_params.get("custom_courier_fee"),
         custom_eta_minutes=orig_params.get("custom_eta_minutes"),
         vin=orig_params.get("vin"),
-        primary_bay_blocked=bool(orig_params.get("primary_bay_blocked", False)),
+        primary_bay_blocked=force_primary_blocked,
         unavailable_intervals=orig_params.get("unavailable_intervals") or [],
         promised_completion_minutes=preserved_promise,
         vehicle_movable=bool(orig_params.get("vehicle_movable", True)),
@@ -1909,6 +1993,7 @@ def replan_shortage_workflow(
         eta_uncertainty_minutes=int(orig_params.get("eta_uncertainty_minutes", 15)),
         protect_eta_uncertainty=bool(orig_params.get("protect_eta_uncertainty", False)),
         objective=objective or orig_params.get("objective") or "protect_promise_then_earliest_finish",
+        allow_circular=bool(orig_params.get("allow_circular", False) if allow_circular is None else allow_circular),
         tenant_id=tenant_id,
         store_id=store_id,
         plan_version=new_version,
@@ -1941,16 +2026,20 @@ def replan_shortage_workflow(
         or supplier_changed
         or promise_broken
         or bool(changed_jobs)
+        or disruption_type in ("tech_absence", "stockout")
     )
 
     diff = {
-        "reason": reason,
-        "eta_updated_minutes": courier_eta_minutes,
+        "reason": eff_reason,
+        "disruption_type": disruption_type,
+        "eta_updated_minutes": eff_eta,
         "previous_plan_version": current_version,
         "new_plan_version": new_version,
         "previous_store_id": prior_store_id,
         "new_store_id": new_store_id,
         "supplier_changed": supplier_changed,
+        "previous_bay_id": prior_bay_id,
+        "new_bay_id": new_res.cascaded_to_bay or new_res.bay_id,
         "previous_finish_clock": prior_finish_clock,
         "new_finish_clock": new_res.projected_completion_clock,
         "previous_courier_cost_usd": round(float(prior_cost or 0.0), 2),

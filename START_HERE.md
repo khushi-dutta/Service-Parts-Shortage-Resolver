@@ -1,6 +1,6 @@
-# Popcorn | Service Parts Shortage Resolver
+# Popcorn | Autonomous Parts & Bay Recovery Agent (Tek-Qubit 2026)
 
-Architecture: **constraint optimization with a persisted approval workflow and an optional AI assistant**.
+Architecture: **OR-Tools CP-SAT constraint optimization with a persisted LangGraph approval workflow, Circular Parts & EV CO₂e scoring, Proactive Customer Companion, 500-RO Cross-Store Benchmarking, and a Voice & Text AI Assistant** — designed for **Tekion ARC & APC**.
 
 ## Run the demo
 
@@ -18,24 +18,20 @@ On macOS or Linux, use `.venv/bin/python` and `export MANAGER_PIN="popcorn-demo-
 
 *(Optional: to test the authentic HTTP Sandbox Provider end to end, start `.\.venv\Scripts\python -m uvicorn backend.app.sandbox_provider:app --host 127.0.0.1 --port 8002` in a second terminal and set `$env:ARC_API_BASE_URL = "http://127.0.0.1:8002"` before starting the main app.)*
 
-## Walkthrough
+## Walkthrough (3-Minute Hackathon Flow)
 
-1. Sign in on the workspace screen as **Service Manager** using the configured PIN (or **Demo PIN** in local demo mode).
-2. Click **Deadline recovery demo** (scenario inputs live in `shared/scenarios.json`). Bay 04 needs `BC-902` with a 75-minute ETA from Sister Store #3 ($92 transfer) vs. 95-minute ETA from Sister Store #2 ($29 transfer). The customer has a `13:45` promise and another booking starts at `13:45`.
-3. Click **Compare alternatives** to see why Store #2 ($29) is rejected by the joint planner (95m ETA misses `13:45`) while Store #3 ($92) finishes at `13:45`.
-4. Click **Approve dispatch ($92)**. The solver packs two 35-minute jobs (`70` minutes during transit) and projects completion at `13:45`. On this fixture:
-   - Estimated capacity value: `$192.50` (`70m / 60 * $165/h`)
-   - Transfer quote: `-$92.00`
-   - 5-minute staging estimate: `-$13.75`
-   - Estimated net capacity: `+$86.75` (capacity estimate only, not realized profit)
-   *(By comparison, **Routine shortage (Bay 04)** with 45m ETA packs 40m transit backfill = `$110.00` gross capacity value, `-$18.00` courier, `-$13.75` staging = `+$78.25` estimated net capacity.)*
-5. Step through **Reservation & Dispatch Lifecycle**: `Book demo courier` → `Queue demo customer update` → `Simulate delivery receipt` → `Mark part delivered` → `Complete repair`. Reload the page to confirm the persisted references and receipts survive reload.
-6. Try **Uncertain reservation** (hold stock and check/reconcile in **Diagnostics**) and **Infeasible schedule** (preserves existing schedule).
+1. Click **Launch Judge Demo** on the sign-in screen (signs in as **Service Manager** via server JWT).
+2. Click **Tekion APC Contracts** in the live ARC event bar to show the exact ARC webhook & idempotent reservation schemas.
+3. Click **Deadline recovery demo** (`judge_case`). Bay 04 needs `BC-902` with a 75-minute ETA from Sister Store #3 (`$92` transfer, **EV Parts Shuttle**) vs. 95-minute ETA from Sister Store #2 (`$29` transfer). Click **Compare alternatives** to show why `$29` Store #2 is rejected and `$92` Store #3 finishes by `13:45 PT` (`+$86.75` est. net capacity).
+4. Toggle **Role: MANAGER → ADVISOR** in the topbar to demonstrate the server-enforced `>$75` RBAC gate, toggle back to **MANAGER**, and click **Approve dispatch ($92)**.
+5. Click **Report +25m delay & replan** (or `+10m` / `+45m`, or use the **Voice Command** mic in **Assistant**) to inspect **`What changed? (v1 → v2)`**.
+6. Toggle **Customer Companion Preview** to show the 4-stage live mobile tracker & digital MPI inspection card.
+7. Switch RO to **`RO #4840`**, click **No sister store stock**, and click **Rescue Same-Day via Circular Reman** (`-$115` customer savings, `-18.5+ kg CO₂e`).
+8. Open **Beat Popcorn Challenge** (let judges pick supplier/bay/tech vs CP-SAT), **Live Disruption Controls** (`Tech Absent`, `Store Stockout`, `+25m Delay`), **Customer Companion QR** (scan on phone at `/companion/RO%20%234821`), **Import Custom CSV**, **Diagnostics** (`500-RO Cross-Store Benchmarking`), and **Capacity Model** (NADA / Cox / Tekion GTM benchmarks).
 
 ## Evidence & Tests
 
 - **Multi-policy benchmark:** `python -m evaluation.benchmark` evaluates 100 reproducibly generated scenarios (40 dev + 60 unseen held-out) across `wait_and_resume`, `edf_backfill`, `sjf_backfill`, `ljf_backfill`, and `cpsat_joint` under identical constraints, saving results to `evaluation/synthetic_summary.json` and `evaluation/synthetic_results.csv`.
 - **Demo case comparison:** `python -m evaluation.judge_benchmark` writes `evaluation/judge_results.json`.
-- **Dealership validation protocol:** `evaluation/dealership-study.md` and `evaluation/feedback.csv` (currently `awaiting participants`; no staff observations have been collected yet).
 - **Backend suite:** `python -m pytest backend/tests -q`
 - **Frontend tests & E2E:** `cd frontend && npm test && npm run build && npx playwright test`

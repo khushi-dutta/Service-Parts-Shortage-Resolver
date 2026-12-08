@@ -57,6 +57,7 @@ class ResolveRequest(BaseModel):
         "lowest_transfer_cost",
         "delay_resilient",
     ] = "protect_promise_then_earliest_finish"
+    allow_circular: bool = False
     tenant_id: Optional[str] = Field(default=None, max_length=64)
     store_id: Optional[str] = Field(default=None, max_length=64)
 
@@ -79,10 +80,14 @@ class ManagerDecisionRequest(BaseModel):
 
 
 class ReplanRequest(BaseModel):
-    courier_eta_minutes: int = Field(..., ge=5, le=300)
+    courier_eta_minutes: Optional[int] = Field(default=None, ge=5, le=300)
     courier_cost_usd: Optional[float] = Field(default=None, ge=0.0, le=400.0)
     reason: str = Field(default="Courier ETA update", min_length=3, max_length=300)
     expected_plan_version: Optional[int] = Field(default=None, ge=1)
+    disruption_type: Literal["courier_delay", "tech_absence", "stockout"] = "courier_delay"
+    absent_tech_id: Optional[str] = Field(default=None, max_length=32)
+    stockout_store_id: Optional[str] = Field(default=None, max_length=32)
+    allow_circular: Optional[bool] = None
     objective: Optional[
         Literal[
             "protect_promise_then_earliest_finish",
@@ -93,6 +98,25 @@ class ReplanRequest(BaseModel):
             "delay_resilient",
         ]
     ] = None
+
+
+class ChallengeRequest(BaseModel):
+    ro_id: str = Field(default="RO #4821", min_length=2, max_length=32)
+    scenario: ScenarioType = Field(default="judge_case")
+    judge_store_id: str = Field(default="STORE-02", min_length=2, max_length=32)
+    judge_bay_id: str = Field(default="BAY-04", pattern=r"^BAY-\d{2}$")
+    judge_tech_id: str = Field(default="TECH-04", min_length=2, max_length=32)
+    allow_circular: bool = False
+
+
+class CsvImportRequest(BaseModel):
+    csv_text: str = Field(..., min_length=10, max_length=200000)
+    auto_solve: bool = True
+
+
+class CompanionConfirmRequest(BaseModel):
+    action: Literal["CONFIRM_ETA", "OPT_IN_CIRCULAR", "REQUEST_CALLBACK"] = "CONFIRM_ETA"
+    note: Optional[str] = Field(default=None, max_length=240)
 
 
 class CopilotRequest(BaseModel):
@@ -196,6 +220,8 @@ class ResolutionResult(BaseModel):
     interrupted: bool = False
     vin_fitment: Optional[Dict[str, Any]] = None
     cascaded_to_bay: Optional[str] = None
+    sustainability: Dict[str, Any] = {}
+    decision_evidence: List[Dict[str, Any]] = []
 
 
 class ReconcileRequest(BaseModel):

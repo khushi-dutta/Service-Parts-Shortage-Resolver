@@ -99,6 +99,94 @@ export function DiagnosticsView({
         </div>
       )}
 
+      {/* Theme 2: Cross-Store Parts Fill-Rate & Stockout Benchmarking */}
+      {dashboard?.cross_store_benchmarking && (
+        <div className="card" style={{ marginBottom: 18 }}>
+          <div className="card-header">
+            <div>
+              <div className="card-eyebrow">THEME 2 · CROSS-STORE PARTS BENCHMARKING &amp; REBALANCING</div>
+              <div className="card-subtitle">
+                {dashboard.cross_store_benchmarking.dataset_label}
+              </div>
+            </div>
+            <span className="badge badge-amber">Outlier Detection</span>
+          </div>
+
+          <div
+            className="card-amber"
+            style={{
+              padding: "10px 12px",
+              borderRadius: 8,
+              border: "1px solid var(--amber-border)",
+              background: "var(--amber-bg)",
+              fontSize: 12.5,
+              marginBottom: 12,
+            }}
+          >
+            <strong>Proactive Rebalance Action:</strong>{" "}
+            {dashboard.cross_store_benchmarking.rebalance_recommendation}
+          </div>
+
+          <div className="table-scroll" style={{ marginBottom: 12 }}>
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Store</th>
+                  <th>30d ROs</th>
+                  <th>1st-Time Fill Rate</th>
+                  <th>Shortages</th>
+                  <th>Avg Stall</th>
+                  <th>Same-Day Recovery</th>
+                  <th>EV Courier %</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(dashboard.cross_store_benchmarking.stores || []).map((st) => (
+                  <tr key={st.store_id}>
+                    <td><strong>{st.store_name}</strong></td>
+                    <td style={{ fontFamily: "var(--font-mono)" }}>{st.ro_volume_30d}</td>
+                    <td style={{ fontFamily: "var(--font-mono)" }}>{st.first_time_fill_rate_pct}%</td>
+                    <td style={{ fontFamily: "var(--font-mono)" }}>{st.shortage_events_30d}</td>
+                    <td style={{ fontFamily: "var(--font-mono)" }}>{st.avg_stall_minutes}m</td>
+                    <td style={{ fontFamily: "var(--font-mono)" }}>{st.same_day_recovery_pct}%</td>
+                    <td style={{ fontFamily: "var(--font-mono)" }}>{st.ev_courier_share_pct}%</td>
+                    <td>
+                      <span className={st.benchmark_status.includes("OUTLIER") ? "badge badge-amber" : "badge badge-emerald"}>
+                        {st.benchmark_status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="meta-label" style={{ marginBottom: 6 }}>TOP CHRONIC STOCKOUT SKUS</div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {(dashboard.cross_store_benchmarking.sku_hotspots || []).slice(0, 3).map((sku) => (
+              <div
+                key={sku.part_id}
+                style={{
+                  flex: "1 1 210px",
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  background: "var(--bg-subtle)",
+                  border: "1px solid var(--border-hairline)",
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", fontWeight: 700 }}>
+                  <span style={{ fontFamily: "var(--font-mono)" }}>{sku.part_id}</span>
+                  <span style={{ color: "var(--crimson)" }}>${Math.round(sku.monthly_exposure_usd)}/mo</span>
+                </div>
+                <div style={{ color: "var(--ink-muted)", marginTop: 2 }}>{sku.recommended_action}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* LangGraph Execution Trace & Solver Branch/Conflict Telemetry */}
       <div className="split-12" style={{ marginBottom: 18 }}>
         <SourcingNetworkMap

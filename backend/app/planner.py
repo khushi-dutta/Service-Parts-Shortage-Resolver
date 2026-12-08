@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from .solver import JobCandidate, SolverOutput, SpilloverBayOption, fmt_clock, solve_bay_schedule
+from .sustainability import compute_courier_sustainability
 
 
 @dataclass
@@ -16,6 +17,109 @@ class JointPlanResult:
     selection_summary: str
     alternative_plans: List[Dict[str, Any]]
     infeasibility_options: List[Dict[str, Any]]
+    decision_evidence: List[Dict[str, Any]] = field(default_factory=list)
+
+
+def _build_decision_evidence(
+    *,
+    plans: List[Dict[str, Any]],
+    selected_plan: Optional[Dict[str, Any]],
+    stalled_ro: JobCandidate,
+    bay_label: str,
+    bay_tech_certs: List[str],
+    bay_lift_type: Optional[str],
+    promised_completion_minutes: int,
+) -> List[Dict[str, Any]]:
+    evidence: List[Dict[str, Any]] = []
+    promised_clock = fmt_clock(min(390, promised_completion_minutes))
+    cert_ok = stalled_ro.required_cert in bay_tech_certs
+
+    evidence.append(
+        {
+            "category": "TECH_CERT",
+            "status": "PASS" if cert_ok else "INFO",
+            "title": "Technician Certification Check",
+            "statement": (
+                f"{bay_label} tech holds [{', '.join(bay_tech_certs)}], satisfying {stalled_ro.ro_id} requirement ({stalled_ro.required_cert})."
+                if cert_ok
+                else f"{bay_label} tech [{', '.join(bay_tech_certs)}] lacks {stalled_ro.required_cert} — solver requires certified spillover bay."
+            ),
+        }
+    )
+
+    lift_label = bay_lift_type or "Compatible Lift"
+    evidence.append(
+        {
+            "category": "LIFT_MATCH",
+            "status": "PASS",
+            "title": "Lift & Movability Constraint",
+            "statement": (
+                f"{lift_label} verified; vehicle {'movable (5m off-lift staging allowed)' if stalled_ro.vehicle_movable else 'immovable (pinned to bay)'}."
+            ),
+        }
+    )
+
+    for p in plans:
+        if selected_plan and p["store_id"] == selected_plan["store_id"]:
+            continue
+        if p["reservable_stock"] <= 0:
+            evidence.append(
+                {
+                    "category": "SUPPLIER_REJECTED",
+                    "status": "REJECTED",
+                    "title": f"{p['store_name']} Excluded",
+                    "statement": f"{p['store_name']} has 0 live reservable units (cached: {p['cached_stock']}).",
+                }
+            )
+        elif not p["feasible"]:
+            min_total = int(p["eta_minutes"]) + int(stalled_ro.duration_minutes)
+            evidence.append(
+                {
+                    "category": "SUPPLIER_REJECTED",
+                    "status": "REJECTED",
+                    "title": f"{p['store_name']} (${p['courier_cost_usd']:.0f}) Misses Promise",
+                    "statement": (
+                        f"{p['store_name']} ({p['eta_minutes']}m ETA + {stalled_ro.duration_minutes}m repair = {min_total}m > {promised_completion_minutes}m) "
+                        f"cannot finish by {promised_clock} PT."
+                    ),
+                }
+            )
+        elif selected_plan:
+            evidence.append(
+                {
+                    "category": "SUPPLIER_ALTERNATIVE",
+                    "status": "INFO",
+                    "title": f"{p['store_name']} Outranked",
+                    "statement": (
+                        f"{p['store_name']} (${p['courier_cost_usd']:.0f}, {p['eta_minutes']}m ETA) finishes {p['projected_completion_clock']} "
+                        f"with ${p['net_capacity_value_usd']:.2f} est. net vs ${selected_plan['net_capacity_value_usd']:.2f} for selected plan."
+                    ),
+                }
+            )
+
+    if selected_plan:
+        evidence.append(
+            {
+                "category": "SELECTED_PLAN",
+                "status": "PASS",
+                "title": f"Selected: {selected_plan['store_name']}",
+                "statement": (
+                    f"Meets {promised_clock} PT promise (finishes {selected_plan['projected_completion_clock']} PT), "
+                    f"packs {selected_plan['backfill_minutes']}m backfill ({selected_plan['backfill_jobs_count']} job(s)), "
+                    f"est. net +${selected_plan['net_capacity_value_usd']:.2f} ({selected_plan['courier_mode']}, -{selected_plan['total_co2_saved_kg']} kg CO₂e)."
+                ),
+            }
+        )
+    else:
+        evidence.append(
+            {
+                "category": "SELECTED_PLAN",
+                "status": "REJECTED",
+                "title": "No Feasible Schedule",
+                "statement": f"No supplier satisfies {promised_clock} PT promise and shop constraints; existing schedule preserved.",
+            }
+        )
+    return evidence
 
 
 def _plan_rank_key(plan: Dict[str, Any], objective: str) -> Tuple[Any, ...]:
@@ -124,6 +228,10 @@ def evaluate_supplier_plans(
         freshness_label = opt.get("stock_freshness") or (
             "Live reserve verified" if live_avail > 0 else "Stale cache — 0 live stock"
         )
+        fleet = compute_courier_sustainability(sid, float(opt.get("distance_miles", 0.0)))
+        part_condition = str(opt.get("part_condition") or "OEM_NEW")
+        embodied_co2 = float(opt.get("embodied_co2_saved_kg") or 0.0) if part_condition == "OEM_REMAN_CIRCULAR" else 0.0
+        circular_savings = float(opt.get("customer_savings_usd") or 0.0) if part_condition == "OEM_REMAN_CIRCULAR" else 0.0
         option_by_store[sid] = opt
 
         if live_avail <= 0:
@@ -170,6 +278,13 @@ def evaluate_supplier_plans(
                     "selected": False,
                     "selection_reason": "Excluded: 0 live stock.",
                     "infeasibility_options": [],
+                    "courier_mode": fleet["courier_mode"],
+                    "is_ev_courier": fleet["is_ev_courier"],
+                    "co2_avoided_kg": fleet["co2_avoided_kg"],
+                    "embodied_co2_saved_kg": embodied_co2,
+                    "total_co2_saved_kg": round(fleet["co2_avoided_kg"] + embodied_co2, 2),
+                    "part_condition": part_condition,
+                    "circular_savings_usd": circular_savings,
                 }
             )
             continue
@@ -254,6 +369,14 @@ def evaluate_supplier_plans(
                 "selected": False,
                 "selection_reason": "",
                 "infeasibility_options": solved.infeasibility_options,
+                "courier_mode": fleet["courier_mode"],
+                "is_ev_courier": fleet["is_ev_courier"],
+                "co2_avoided_kg": fleet["co2_avoided_kg"],
+                "embodied_co2_saved_kg": embodied_co2,
+                "total_co2_saved_kg": round(fleet["co2_avoided_kg"] + embodied_co2, 2),
+                "part_condition": part_condition,
+                "circular_savings_usd": circular_savings,
+                "certification": opt.get("certification"),
             }
         )
 
@@ -318,6 +441,15 @@ def evaluate_supplier_plans(
             if fallback_solver and fallback_solver.infeasibility_options
             else (plans[0].get("infeasibility_options", []) if plans else [])
         )
+        ev_list = _build_decision_evidence(
+            plans=plans,
+            selected_plan=None,
+            stalled_ro=stalled_ro,
+            bay_label=bay_label,
+            bay_tech_certs=bay_tech_certs,
+            bay_lift_type=bay_lift_type,
+            promised_completion_minutes=promised_completion_minutes,
+        )
         return JointPlanResult(
             selected_option=fallback_opt,
             selected_solver=fallback_solver,
@@ -327,6 +459,7 @@ def evaluate_supplier_plans(
             selection_summary=summary,
             alternative_plans=_build_strategy_alternatives(),
             infeasibility_options=infeas_opts,
+            decision_evidence=ev_list,
         )
 
     selected_plan["selected"] = True
@@ -375,6 +508,15 @@ def evaluate_supplier_plans(
             base["promise_preserved"] = p["promise_preserved"]
             ranked_with_schedule.append(base)
 
+    ev_list = _build_decision_evidence(
+        plans=plans,
+        selected_plan=selected_plan,
+        stalled_ro=stalled_ro,
+        bay_label=bay_label,
+        bay_tech_certs=bay_tech_certs,
+        bay_lift_type=bay_lift_type,
+        promised_completion_minutes=promised_completion_minutes,
+    )
     return JointPlanResult(
         selected_option=winner_opt,
         selected_solver=winner_solver,
@@ -384,4 +526,5 @@ def evaluate_supplier_plans(
         selection_summary=winner_note,
         alternative_plans=_build_strategy_alternatives(),
         infeasibility_options=[],
+        decision_evidence=ev_list,
     )

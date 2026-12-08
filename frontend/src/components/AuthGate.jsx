@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { KeyRound, ShieldCheck } from "lucide-react";
+import { KeyRound, Play, ShieldCheck, Sparkles } from "lucide-react";
 
 export function AuthGate({ onAuthenticated, authError, loading }) {
   const [role, setRole] = useState("MANAGER");
@@ -9,6 +9,12 @@ export function AuthGate({ onAuthenticated, authError, loading }) {
     e.preventDefault();
     if (!pin.trim()) return;
     onAuthenticated(role, pin.trim());
+  }
+
+  function launchJudgeDemo() {
+    const demoPin = role === "ADVISOR" ? "advisor-demo-2026" : "popcorn-demo-2026";
+    setPin(demoPin);
+    onAuthenticated(role, demoPin);
   }
 
   return (
@@ -24,21 +30,27 @@ export function AuthGate({ onAuthenticated, authError, loading }) {
       <form
         onSubmit={submit}
         className="card"
-        style={{ maxWidth: 420, width: "100%", padding: "24px 26px" }}
+        style={{ maxWidth: 460, width: "100%", padding: "26px 28px" }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-          <div className="brand-mark">SR</div>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 10 }}>
+          <div className="brand-mark">P</div>
           <div>
-            <h1 style={{ margin: 0, fontSize: "1.15rem" }}>Service Parts Shortage Resolver</h1>
+            <h1 style={{ margin: 0, fontSize: "1.18rem" }}>Popcorn · Service Parts &amp; Bay Recovery</h1>
             <div style={{ fontSize: 12, color: "var(--ink-muted)" }}>
-              Sign in to access dealership recovery workspace
+              Autonomous Recovery Agent designed for Tekion ARC &amp; APC
             </div>
           </div>
         </div>
 
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
+          <span className="badge badge-emerald">OR-Tools CP-SAT</span>
+          <span className="badge badge-accent">LangGraph HITL (&gt;$75)</span>
+          <span className="badge badge-stone">Circular + Companion</span>
+        </div>
+
         <p style={{ fontSize: 12.5, color: "var(--ink-secondary)", lineHeight: 1.5, marginBottom: 16 }}>
-          Server-enforced session access. Service Advisors can plan recoveries and inspect options;
-          Service Managers can approve transfers above $75, reconcile holds, and reset the simulation.
+          Server-enforced JWT session access. Service Advisors plan recoveries and coordinate customer updates;
+          Service Managers authorize transfers above $75 and reconcile holds.
         </p>
 
         <label style={{ display: "block", fontSize: 12, marginBottom: 12 }}>
@@ -50,8 +62,8 @@ export function AuthGate({ onAuthenticated, authError, loading }) {
             value={role}
             onChange={(e) => setRole(e.target.value)}
           >
-            <option value="MANAGER">Service Manager</option>
-            <option value="ADVISOR">Service Advisor</option>
+            <option value="MANAGER">Service Manager (Full Approval &amp; Reconcile)</option>
+            <option value="ADVISOR">Service Advisor (Plan &amp; Customer Updates)</option>
           </select>
         </label>
 
@@ -76,7 +88,7 @@ export function AuthGate({ onAuthenticated, authError, loading }) {
           </div>
         )}
 
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
           <button type="submit" className="btn btn-primary" disabled={loading || !pin.trim()}>
             <ShieldCheck size={14} /> Sign in
           </button>
@@ -84,14 +96,27 @@ export function AuthGate({ onAuthenticated, authError, loading }) {
             type="button"
             className="btn"
             disabled={loading}
-            title="Use local demo PIN (popcorn-demo-2026)"
-            onClick={() => {
-              setPin("popcorn-demo-2026");
-              onAuthenticated(role, "popcorn-demo-2026");
-            }}
+            title="Launch Judge Demo with local demo credentials"
+            onClick={launchJudgeDemo}
           >
-            Demo PIN
+            <Play size={13} /> Launch Judge Demo
           </button>
+        </div>
+
+        <div
+          style={{
+            marginTop: 14,
+            paddingTop: 12,
+            borderTop: "1px solid var(--border-hairline)",
+            fontSize: 11.5,
+            color: "var(--ink-muted)",
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+          }}
+        >
+          <Sparkles size={12} style={{ color: "var(--accent)", flexShrink: 0 }} />
+          <span>Demo PINs: Manager (`popcorn-demo-2026`) · Advisor (`advisor-demo-2026`)</span>
         </div>
       </form>
     </div>

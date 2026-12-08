@@ -11,6 +11,7 @@ import queue
 import time
 from typing import Any, Dict, Generator, Literal, Optional
 import uuid
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,7 +29,11 @@ from .agents import (
     run_concurrent_race_test,
     run_resolver_pipeline,
 )
+from .apc_contracts import build_apc_contract_preview
 from .arc_client import get_arc_client, get_integration_mode
+from .benchmarking import INDUSTRY_BENCHMARKS, compute_cross_store_benchmarking
+from .challenge import run_beat_popcorn_challenge
+from .csv_importer import SAMPLE_DEALERSHIP_CSV, validate_and_import_dealership_csv
 from .database import (
     AuditLog,
     DeadLetterEvent,
@@ -47,8 +52,11 @@ from .db_locking import begin_atomic_tx, lock_inventory_row
 from .events import event_bus
 from .models import (
     AuthSessionRequest,
+    ChallengeRequest,
+    CompanionConfirmRequest,
     CopilotRequest,
     CopilotResponse,
+    CsvImportRequest,
     CustomerSmsAckRequest,
     EconomicsParams,
     ManagerAuthRequest,
@@ -58,6 +66,7 @@ from .models import (
     ResolutionResult,
     ResolveRequest,
 )
+from .qr_svg import get_lan_ip, render_qr_data_uri
 from .scenarios import build_scenario_catalog
 from .security import (
     assign_audit_chain_hashes,
@@ -138,6 +147,7 @@ async def add_security_headers(request: Request, call_next):
     if (
         request.url.path.startswith("/api/")
         and request.url.path not in _PUBLIC_API_PATHS
+        and not request.url.path.startswith("/api/companion/")
         and request.method != "OPTIONS"
     ):
         try:
@@ -411,6 +421,20 @@ def get_dashboard(
             feasible_runs += 1
     top_shortage_part = max(part_counts.items(), key=lambda kv: kv[1])[0] if part_counts else "BC-902"
 
+    store_payloads = [
+        {
+            "id": s.id,
+            "name": s.name,
+            "code": s.code,
+            "is_primary": s.is_primary,
+            "distance_miles": s.distance_miles,
+            "courier_fee": s.courier_fee,
+            "eta_minutes": s.eta_minutes,
+            "city": s.city,
+        }
+        for s in stores
+    ]
+
     return {
         "integration_mode": get_integration_mode(),
         "tenant_id": tenant_id,
@@ -423,19 +447,19 @@ def get_dashboard(
             "reconcile_locks": sum(1 for l in locks if l.status == "RECONCILE"),
             "top_shortage_part": top_shortage_part,
         },
-        "stores": [
+        "cross_store_benchmarking": compute_cross_store_benchmarking(store_payloads),
+        "industry_benchmarks": INDUSTRY_BENCHMARKS,
+        "companion_confirmations": dict(_COMPANION_CONFIRMATIONS),
+        "technicians": [
             {
-                "id": s.id,
-                "name": s.name,
-                "code": s.code,
-                "is_primary": s.is_primary,
-                "distance_miles": s.distance_miles,
-                "courier_fee": s.courier_fee,
-                "eta_minutes": s.eta_minutes,
-                "city": s.city,
+                "id": t.id,
+                "name": t.name,
+                "certifications": [c.strip() for c in t.certifications.split(",") if c.strip()],
+                "hourly_rate": t.hourly_rate,
             }
-            for s in stores
+            for t in techs.values()
         ],
+        "stores": store_payloads,
         "bays": [
             {
                 "id": b.id,
@@ -581,6 +605,7 @@ def resolve_shortage(
             eta_uncertainty_minutes=req.eta_uncertainty_minutes,
             protect_eta_uncertainty=req.protect_eta_uncertainty,
             objective=req.objective,
+            allow_circular=req.allow_circular,
             tenant_id=tenant_id,
             store_id=store_id,
         )
@@ -606,6 +631,10 @@ def replan_shortage(
             reason=req.reason,
             expected_plan_version=req.expected_plan_version,
             objective=req.objective,
+            disruption_type=req.disruption_type,
+            absent_tech_id=req.absent_tech_id,
+            stockout_store_id=req.stockout_store_id,
+            allow_circular=req.allow_circular,
             tenant_id=tenant_id,
             store_id=store_id,
         )
@@ -614,6 +643,239 @@ def replan_shortage(
         if msg.startswith("STALE_PLAN_VERSION") or msg.startswith("RECONCILE_REQUIRED"):
             raise HTTPException(status_code=409, detail=msg) from exc
         raise HTTPException(status_code=404, detail=msg) from exc
+
+
+@app.post("/api/plans/{run_id}/disrupt", response_model=ResolutionResult)
+def disrupt_plan(
+    run_id: str,
+    req: ReplanRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    _: None = Depends(enforce_resolve_rate_limit),
+) -> ResolutionResult:
+    return replan_shortage(run_id=run_id, req=req, request=request, db=db)
+
+
+@app.post("/api/challenge/compare")
+def compare_challenge(
+    req: ChallengeRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    tenant_id, _ = _scope_from_request(request)
+    try:
+        return run_beat_popcorn_challenge(
+            db=db,
+            ro_id=req.ro_id,
+            scenario=req.scenario,
+            judge_store_id=req.judge_store_id,
+            judge_bay_id=req.judge_bay_id,
+            judge_tech_id=req.judge_tech_id,
+            allow_circular=req.allow_circular,
+            tenant_id=tenant_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/scenarios/sample-csv")
+def get_sample_dealership_csv() -> Dict[str, str]:
+    return {
+        "filename": "sample_dealership_scenario.csv",
+        "csv_text": SAMPLE_DEALERSHIP_CSV,
+    }
+
+
+@app.post("/api/scenarios/import-csv")
+def import_dealership_csv(
+    req: CsvImportRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    tenant_id, store_id = _scope_from_request(request)
+    try:
+        imported = validate_and_import_dealership_csv(db=db, csv_text=req.csv_text, tenant_id=tenant_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    resolution = None
+    if req.auto_solve:
+        resolution = run_resolver_pipeline(
+            db=db,
+            ro_id=imported["primary_stalled_ro_id"],
+            part_id=imported["part_id"],
+            qty=1,
+            scenario="custom_shortage",
+            custom_bay_id=imported["bay_id"],
+            promised_completion_minutes=imported["promised_completion_minutes"],
+            tenant_id=tenant_id,
+            store_id=store_id,
+        ).model_dump()
+
+    return {
+        **imported,
+        "resolution": resolution,
+    }
+
+
+_COMPANION_CONFIRMATIONS: Dict[str, Dict[str, Any]] = {}
+
+
+def _build_companion_state(db: Session, ro_id: str) -> Dict[str, Any]:
+    ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id).first()
+    if not ro:
+        raise HTTPException(status_code=404, detail=f"Repair order {ro_id} not found")
+    latest_audit = (
+        db.query(AuditLog)
+        .filter(AuditLog.ro_id == ro_id)
+        .order_by(AuditLog.id.desc())
+        .first()
+    )
+    latest_lock = (
+        db.query(InventoryLock)
+        .filter(InventoryLock.ro_id == ro_id)
+        .order_by(InventoryLock.created_at.desc())
+        .first()
+    )
+    attempt = db.get(ReservationAttempt, latest_lock.id) if latest_lock else None
+    stage_code = _lock_lifecycle_stage(latest_lock, attempt) if latest_lock else ("COMPLETED" if ro.status == "COMPLETED" else "PROPOSED")
+
+    fulfill: Dict[str, Any] = {}
+    if attempt and attempt.response_json:
+        try:
+            fulfill = (json.loads(attempt.response_json) or {}).get("demo_fulfillment") or {}
+        except Exception:
+            fulfill = {}
+
+    step_num = 0
+    if stage_code in ("RESERVED", "DISPATCH_PENDING"):
+        step_num = 1
+    elif stage_code == "DISPATCHED":
+        step_num = 2
+    elif stage_code == "DELIVERED":
+        step_num = 3
+    elif stage_code == "COMPLETED" or fulfill.get("repair_completed") or ro.status == "COMPLETED":
+        step_num = 4
+    elif latest_audit and latest_audit.net_savings_usd > 0:
+        step_num = 1
+
+    finish_clock = None
+    if latest_audit and latest_audit.schedule_after_json:
+        try:
+            sched = json.loads(latest_audit.schedule_after_json)
+            resume_row = next((s for s in sched if s.get("ro_id") == ro_id and s.get("state") in ("PROPOSED_RESUME", "CASCADE_BAY", "PRIORITY_ACTIVE")), None)
+            if resume_row and resume_row.get("slot"):
+                finish_clock = str(resume_row["slot"]).split("–")[-1]
+        except Exception:
+            pass
+
+    from .sustainability import compute_courier_sustainability, get_circular_listings
+    store_obj = db.query(Store).filter(Store.id == latest_lock.store_id).first() if latest_lock else None
+    fleet = compute_courier_sustainability(
+        latest_lock.store_id if latest_lock else "STORE-03",
+        store_obj.distance_miles if store_obj else 6.2,
+    )
+    circular = get_circular_listings(ro.required_part_id)
+
+    return {
+        "ro_id": ro.id,
+        "vehicle": ro.vehicle,
+        "customer_name": ro.customer_name,
+        "bay_id": ro.bay_id,
+        "part_id": ro.required_part_id,
+        "lifecycle_stage": stage_code,
+        "lifecycle_label": _LIFECYCLE_LABELS.get(stage_code, stage_code),
+        "step_number": step_num,
+        "promised_clock": finish_clock or (ro.scheduled_window.split("–")[-1] if "–" in ro.scheduled_window else "17:00"),
+        "eta_minutes": latest_lock.eta_minutes if latest_lock else 45,
+        "courier_mode": fleet["courier_mode"],
+        "co2_avoided_kg": fleet["co2_avoided_kg"],
+        "courier_reference": fulfill.get("courier_id"),
+        "mpi_note": f"Technician inspection confirmed {ro.required_part_id} replacement on {ro.bay_id}.",
+        "circular_offer": circular[0] if circular else None,
+        "customer_confirmation": _COMPANION_CONFIRMATIONS.get(ro.id),
+        "updated_at": utcnow().isoformat(),
+    }
+
+
+@app.get("/api/companion/{ro_id}")
+def get_companion_status(ro_id: str, db: Session = Depends(get_db)) -> Dict[str, Any]:
+    return _build_companion_state(db, ro_id)
+
+
+@app.get("/api/companion/{ro_id}/qr")
+def get_companion_qr(
+    ro_id: str,
+    request: Request,
+    origin: Optional[str] = Query(default=None),
+) -> Dict[str, Any]:
+    lan_ip = get_lan_ip()
+    req_port = request.url.port or 8001
+    scheme = request.url.scheme or "http"
+    encoded_ro = quote(ro_id, safe="")
+    companion_path = f"/companion/{encoded_ro}"
+    lan_url = f"{scheme}://{lan_ip}:{req_port}{companion_path}"
+    base = (origin or "").strip().rstrip("/")
+    if not base or "127.0.0.1" in base or "localhost" in base:
+        target_url = lan_url
+    else:
+        target_url = f"{base}{companion_path}"
+    return {
+        "ro_id": ro_id,
+        "companion_path": companion_path,
+        "lan_ip": lan_ip,
+        "lan_url": lan_url,
+        "qr_url": target_url,
+        "svg_data_uri": render_qr_data_uri(target_url),
+    }
+
+
+@app.post("/api/companion/{ro_id}/confirm")
+def confirm_from_companion(
+    ro_id: str,
+    req: CompanionConfirmRequest,
+    db: Session = Depends(get_db),
+) -> Dict[str, Any]:
+    ro = db.query(RepairOrder).filter(RepairOrder.id == ro_id).first()
+    if not ro:
+        raise HTTPException(status_code=404, detail=f"Repair order {ro_id} not found")
+    record = {
+        "action": req.action,
+        "note": req.note or "Confirmed via Customer Mobile Companion",
+        "confirmed_at": utcnow().isoformat(),
+    }
+    _COMPANION_CONFIRMATIONS[ro_id] = record
+    if f"[Companion:{req.action}]" not in (ro.notes or ""):
+        ro.notes = f"{ro.notes} [Companion:{req.action}]".strip()
+        db.commit()
+    event_bus.publish("COMPANION_UPDATE", {"ro_id": ro_id, **record})
+    return {"status": "CONFIRMED", "ro_id": ro_id, **record}
+
+
+@app.get("/api/companion/{ro_id}/events")
+async def stream_companion_events(ro_id: str, request: Request):
+    sub_queue = event_bus.subscribe()
+
+    async def _gen():
+        try:
+            yield f"data: {json.dumps({'event_type': 'COMPANION_CONNECTED', 'ro_id': ro_id})}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    payload = sub_queue.get_nowait()
+                    yield f"data: {payload}\n\n"
+                except queue.Empty:
+                    await asyncio.sleep(0.5)
+                    yield ": keepalive\n\n"
+        finally:
+            event_bus.unsubscribe(sub_queue)
+
+    return StreamingResponse(
+        _gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.get("/api/audit-logs")
@@ -1117,8 +1379,41 @@ def reset_simulation(db: Session = Depends(get_db), _: str = Depends(_require_ma
     if get_integration_mode() == "live":
         raise HTTPException(status_code=403, detail="Simulation reset is disabled in live mode.")
     seed_database(db, reset=True)
+    _COMPANION_CONFIRMATIONS.clear()
     event_bus.publish("SIMULATION_RESET", {"status": "reset"})
     return {"status": "reset", "message": "Dealership 3-store state reset to Bay 04 RO #4821 baseline."}
+
+
+@app.get("/api/benchmarking")
+def get_benchmarking(db: Session = Depends(get_db), request: Request = None) -> Dict[str, Any]:
+    tenant_id, _ = _scope_from_request(request)
+    stores = db.query(Store).filter(Store.tenant_id == tenant_id).order_by(Store.id).all()
+    store_payloads = [{"id": s.id, "name": s.name} for s in stores]
+    return {
+        "cross_store_benchmarking": compute_cross_store_benchmarking(store_payloads),
+        "industry_benchmarks": INDUSTRY_BENCHMARKS,
+    }
+
+
+@app.get("/api/apc/contracts")
+def get_apc_contracts(
+    ro_id: str = Query(default="RO #4821"),
+    part_id: str = Query(default="BC-902"),
+    store_id: str = Query(default="STORE-03"),
+    bay_id: str = Query(default="BAY-04"),
+    vin: str = Query(default="WA1VAAF77RD018421"),
+    lock_id: Optional[str] = Query(default=None),
+    eta_minutes: int = Query(default=45),
+) -> Dict[str, Any]:
+    return build_apc_contract_preview(
+        ro_id=ro_id,
+        bay_id=bay_id,
+        part_id=part_id,
+        store_id=store_id,
+        vin=vin,
+        lock_id=lock_id,
+        eta_minutes=eta_minutes,
+    )
 
 
 @app.post("/api/economics")
@@ -1299,6 +1594,15 @@ def _handle_fulfillment_action(
         db.rollback()
         raise
     stage_code = _lock_lifecycle_stage(lock, attempt)
+    event_bus.publish(
+        "FULFILLMENT_UPDATE",
+        {
+            "lock_id": lock_id,
+            "ro_id": lock.ro_id,
+            "action": action,
+            "lifecycle_stage": stage_code,
+        },
+    )
     return {
         "simulation": get_integration_mode() in ("simulated", "local_simulator"),
         "integration_mode": get_integration_mode(),

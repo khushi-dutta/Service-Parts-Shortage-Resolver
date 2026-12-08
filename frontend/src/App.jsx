@@ -8,6 +8,7 @@ import { CopilotDrawer } from "./components/CopilotDrawer";
 import { DiagnosticsView } from "./components/DiagnosticsView";
 import { EconomicsView } from "./components/EconomicsView";
 import { OrchestrationView } from "./components/OrchestrationView";
+import { PhoneCompanionView } from "./components/PhoneCompanionView";
 import { integrationModeLabel, money, timezoneAbbrev } from "./presentation";
 
 function formatCountdown(seconds) {
@@ -175,6 +176,35 @@ export default function App() {
     }
   }, []);
 
+  const handleSwitchDemoRole = useCallback(async () => {
+    const nextRole = userRole === "MANAGER" ? "ADVISOR" : "MANAGER";
+    const candidatePins =
+      nextRole === "ADVISOR"
+        ? ["advisor-demo-2026", "popcorn-demo-2026"]
+        : ["popcorn-demo-2026"];
+    for (const pin of candidatePins) {
+      try {
+        const data = await apiJson("/api/auth/session", {
+          method: "POST",
+          body: { role: nextRole, pin },
+        });
+        setSessionToken(data.access_token);
+        setUserRole(data.role || nextRole);
+        showToast(
+          `Switched to ${nextRole}`,
+          nextRole === "ADVISOR"
+            ? "Advisor JWT active — >$75 approvals now enforced as 403 by server."
+            : "Service Manager JWT active — full approval & reconcile enabled.",
+          "accent"
+        );
+        return;
+      } catch {
+        // try next fallback demo pin
+      }
+    }
+    showToast("Role Switch", "Custom server PIN configured — sign out to switch accounts.", "crimson");
+  }, [showToast, userRole]);
+
   const handleSignOut = useCallback(() => {
     setSessionToken(null);
     setDashboard(null);
@@ -259,12 +289,15 @@ export default function App() {
   }, [econ, sessionToken, userRole]);
 
   const runScenario = useCallback(
-    async (scenario = "bay04_standard", roId = selectedRo, customOverrides = null) => {
+    async (scenario = "bay04_standard", roId = selectedRo, customOverrides = null, extraOptions = null) => {
       setLoading(true);
       setErrorMsg("");
       setSmsConfirmed(false);
       try {
         const body = { ro_id: roId, qty: 1, scenario };
+        if (extraOptions?.allowCircular) {
+          body.allow_circular = true;
+        }
         if (customOverrides) {
           body.custom_bay_id = customOverrides.bayId;
           body.custom_duration_minutes = Number(customOverrides.durationMinutes);
@@ -494,6 +527,61 @@ export default function App() {
     [fetchDashboard, resolution, sessionToken, showToast, userRole]
   );
 
+  const handleDisrupt = useCallback(
+    async ({ disruption_type, absent_tech_id, stockout_store_id }) => {
+      if (!resolution?.run_id) return;
+      setLoading(true);
+      setErrorMsg("");
+      try {
+        const updated = await apiJson(`/api/plans/${encodeURIComponent(resolution.run_id)}/disrupt`, {
+          method: "POST",
+          token: sessionToken,
+          role: userRole,
+          body: {
+            disruption_type,
+            absent_tech_id: absent_tech_id || null,
+            stockout_store_id: stockout_store_id || null,
+            reason:
+              disruption_type === "tech_absence"
+                ? "Primary technician absent — cascade to certified spillover bay"
+                : `Live stockout at ${stockout_store_id || "selected store"}`,
+            expected_plan_version: resolution.plan_version || 1,
+          },
+        });
+        setResolution(updated);
+        await fetchDashboard();
+        showToast(
+          `Disruption Recovered (v${updated.plan_version})`,
+          updated.what_changed?.reason || updated.guardrail_triggered,
+          updated.promise_preserved ? "amber" : "crimson"
+        );
+      } catch (err) {
+        setErrorMsg(err.message || "Disruption replan failed");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [fetchDashboard, resolution, sessionToken, showToast, userRole]
+  );
+
+  const handleCsvImported = useCallback(
+    async (data) => {
+      if (data?.primary_stalled_ro_id) {
+        setSelectedRo(data.primary_stalled_ro_id);
+      }
+      if (data?.resolution) {
+        setResolution(data.resolution);
+      }
+      await fetchDashboard();
+      showToast(
+        "Custom CSV Imported & Solved",
+        `${data.primary_stalled_ro_id} · ${data.resolution?.outcome || "Imported"}`,
+        "emerald"
+      );
+    },
+    [fetchDashboard, showToast]
+  );
+
   const handleCheckProviderStatus = async (lockId) => {
     setLoading(true);
     setErrorMsg("");
@@ -551,7 +639,9 @@ export default function App() {
           msg.event_type === "RESOLUTION_UPDATE" ||
           msg.event_type === "MANAGER_DECISION" ||
           msg.event_type === "RACE_TEST_COMPLETED" ||
-          msg.event_type === "SIMULATION_RESET"
+          msg.event_type === "SIMULATION_RESET" ||
+          msg.event_type === "COMPANION_UPDATE" ||
+          msg.event_type === "FULFILLMENT_UPDATE"
         ) {
           fetchDashboard();
         }
@@ -621,6 +711,12 @@ export default function App() {
     csi_risk_score: "LOW",
   };
 
+  const companionMatch =
+    typeof window !== "undefined" ? window.location.pathname.match(/^\/companion\/(.+)$/) : null;
+  if (companionMatch) {
+    return <PhoneCompanionView roId={companionMatch[1]} />;
+  }
+
   if (!sessionToken) {
     return <AuthGate onAuthenticated={handleSignIn} authError={authError} loading={authLoading} />;
   }
@@ -670,8 +766,20 @@ export default function App() {
               onChange={(e) => setSelectedRo(e.target.value)}
               aria-label="Select Repair Order"
             >
-              <option value="RO #4821">Bay 04 · RO #4821 (BC-902)</option>
-              <option value="RO #4840">Bay 07 · RO #4840 (SR-774 VIP)</option>
+              {(dashboard?.repair_orders || []).filter((r) => r.status !== "QUEUED").length > 0 ? (
+                (dashboard?.repair_orders || [])
+                  .filter((r) => r.status !== "QUEUED")
+                  .map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.bay_id.replace("BAY-", "Bay ")} · {r.id} ({r.required_part_id})
+                    </option>
+                  ))
+              ) : (
+                <>
+                  <option value="RO #4821">Bay 04 · RO #4821 (BC-902)</option>
+                  <option value="RO #4840">Bay 07 · RO #4840 (SR-774 VIP)</option>
+                </>
+              )}
             </select>
 
             <button
@@ -693,6 +801,15 @@ export default function App() {
                 <RefreshCw size={13} /> Reset
               </button>
             )}
+
+            <button
+              className="btn btn-ghost"
+              disabled={loading}
+              onClick={handleSwitchDemoRole}
+              title="Switch between Manager and Advisor JWT sessions"
+            >
+              Role: {userRole}
+            </button>
 
             <button className="btn btn-ghost" onClick={handleSignOut} title="Sign out">
               <LogOut size={13} /> Sign out
@@ -729,12 +846,14 @@ export default function App() {
               runScenario={runScenario}
               handleLockDecision={handleLockDecision}
               onReplanDelay={handleReplanDelay}
+              onDisrupt={handleDisrupt}
               onCheckProviderStatus={handleCheckProviderStatus}
               onRetryReserve={handleRetryReserve}
               scenarioCatalog={scenarioCatalog}
               toneBadgeClass={toneBadgeClass}
               onOpenCopilot={() => setCopilotOpen(true)}
               onGoToDiagnostics={() => setActiveView("diagnostics")}
+              onCsvImported={handleCsvImported}
               token={sessionToken}
               role={userRole}
               refreshDashboard={fetchDashboard}
@@ -758,7 +877,7 @@ export default function App() {
           )}
 
           {activeView === "economics" && (
-            <EconomicsView econ={econ} setEcon={setEcon} econOutput={econOutput} />
+            <EconomicsView econ={econ} setEcon={setEcon} econOutput={econOutput} dashboard={dashboard} />
           )}
 
           {activeView === "diagnostics" && (

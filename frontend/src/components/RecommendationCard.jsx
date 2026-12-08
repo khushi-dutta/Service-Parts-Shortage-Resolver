@@ -1,12 +1,16 @@
 import React, { useState } from "react";
 import {
-  AlertTriangle,
   ArrowRightLeft,
   CheckCircle2,
   Clock,
+  FileCheck2,
   GitCompare,
+  Leaf,
+  PackageX,
   Play,
+  Recycle,
   ShieldCheck,
+  UserX,
 } from "lucide-react";
 import {
   LIFECYCLE_STAGES,
@@ -29,6 +33,8 @@ export function RecommendationCard({
   onRunDefault,
   onLockDecision,
   onReplanDelay,
+  onDisrupt,
+  onRescueCircular,
   onCheckProviderStatus,
   onRetryReserve,
   onGoToDiagnostics,
@@ -50,6 +56,8 @@ export function RecommendationCard({
   const backfillMins = resolution?.backfill_minutes ?? 0;
   const finishClock = resolution?.projected_completion_clock;
   const promisedClock = resolution?.promised_clock || "17:00";
+  const sustainability = resolution?.sustainability;
+  const circularOpt = sustainability?.circular_option;
 
   let headline = `${bayLabel} is blocked waiting on ${activePart}`;
   if (isHold && finishClock) {
@@ -68,6 +76,7 @@ export function RecommendationCard({
   const plans = resolution?.supplier_plans || [];
   const altPlans = resolution?.alternative_plans || [];
   const infeasOpts = resolution?.infeasibility_options || [];
+  const decisionEvidence = resolution?.decision_evidence || [];
   const whatChanged = resolution?.what_changed;
   const canReplan = Boolean(
     resolution?.run_id &&
@@ -126,6 +135,11 @@ export function RecommendationCard({
           {resolution?.vin_fitment && (
             <span className="badge badge-stone">
               <ShieldCheck size={11} /> {resolution.vin_fitment.fitment_badge}
+            </span>
+          )}
+          {sustainability && sustainability.total_co2_saved_kg > 0 && (
+            <span className="badge badge-emerald" title="Theme 4: EV Shuttle & Circular Sustainability">
+              <Leaf size={11} /> -{sustainability.total_co2_saved_kg} kg CO₂e · {sustainability.courier_mode}
             </span>
           )}
         </div>
@@ -199,8 +213,13 @@ export function RecommendationCard({
       ) : (
         <div style={{ fontSize: 14, color: "var(--ink-secondary)", lineHeight: 1.6, marginBottom: 14 }}>
           <div>
-            Reserve <strong>{resolution.part_id}</strong> from <strong>{storeName}</strong>.
-            Estimated arrival: <strong>{etaMin} minutes</strong>
+            Reserve <strong>{resolution.part_id}</strong>{" "}
+            {sustainability?.part_condition === "OEM_REMAN_CIRCULAR" && (
+              <span className="badge badge-emerald" style={{ marginRight: 6 }}>
+                <Recycle size={11} /> Certified Circular Reman (-${sustainability.customer_part_savings_usd})
+              </span>
+            )}
+            from <strong>{storeName}</strong>. Estimated arrival: <strong>{etaMin} minutes</strong>
             {resolution.eta_uncertainty_minutes > 0 ? ` (±${resolution.eta_uncertainty_minutes}m uncertainty)` : ""}.
             {resolution.cascaded_to_bay ? ` Cascade repair to ${resolution.cascaded_to_bay}.` : ""}
           </div>
@@ -222,6 +241,43 @@ export function RecommendationCard({
             </span>{" "}
             {isHold && <strong style={{ color: "var(--amber)" }}>Manager approval required (&gt; $75).</strong>}
           </div>
+        </div>
+      )}
+
+      {/* Theme 4 Circular Parts Marketplace Rescue Callout when new OEM sister stock is exhausted */}
+      {isInfeasible && circularOpt && onRescueCircular && (
+        <div
+          className="card-emerald"
+          style={{
+            marginBottom: 14,
+            padding: "12px 14px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: 12,
+            flexWrap: "wrap",
+          }}
+        >
+          <div>
+            <div className="meta-label" style={{ color: "var(--emerald)", marginBottom: 4 }}>
+              <Recycle size={12} style={{ verticalAlign: "middle", marginRight: 5 }} />
+              THEME 4 · CIRCULAR PARTS MARKETPLACE RESCUE AVAILABLE
+            </div>
+            <div style={{ fontSize: 13, color: "var(--ink-primary)" }}>
+              <strong>{circularOpt.store_name}</strong> holds 1{" "}
+              <strong>{circularOpt.certification}</strong> unit ({circularOpt.eta_minutes}m ETA, ${circularOpt.courier_fee} transfer).
+              Saves customer <strong>${circularOpt.customer_savings_usd}</strong> (${circularOpt.circular_price_usd} vs ${circularOpt.new_oem_price_usd} new)
+              and avoids <strong>{circularOpt.total_co2_saved_kg} kg CO₂e</strong>.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={loading}
+            onClick={onRescueCircular}
+          >
+            <Recycle size={13} /> Rescue Same-Day via Circular Reman
+          </button>
         </div>
       )}
 
@@ -266,6 +322,61 @@ export function RecommendationCard({
                 </strong>
               </>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* Priority 4: "Why this decision?" Solver Evidence Panel */}
+      {decisionEvidence.length > 0 && (
+        <div
+          style={{
+            marginBottom: 14,
+            padding: "11px 14px",
+            borderRadius: 8,
+            background: "var(--bg-subtle)",
+            border: "1px solid var(--border-hairline)",
+          }}
+        >
+          <div className="meta-label" style={{ marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+            <FileCheck2 size={13} style={{ color: "var(--accent)" }} />
+            WHY THIS DECISION? (SOLVER CONSTRAINT &amp; INPUT EVIDENCE)
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(230px, 1fr))", gap: 8 }}>
+            {decisionEvidence.map((ev, idx) => (
+              <div
+                key={idx}
+                style={{
+                  padding: "8px 10px",
+                  borderRadius: 6,
+                  background: "var(--bg-card)",
+                  border: `1px solid ${
+                    ev.status === "REJECTED"
+                      ? "var(--crimson-border)"
+                      : ev.status === "PASS"
+                      ? "var(--emerald-border)"
+                      : "var(--border-hairline)"
+                  }`,
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 3, gap: 6 }}>
+                  <strong style={{ fontSize: 11.5 }}>{ev.title}</strong>
+                  <span
+                    className={
+                      ev.status === "REJECTED"
+                        ? "badge badge-crimson"
+                        : ev.status === "PASS"
+                        ? "badge badge-emerald"
+                        : "badge badge-stone"
+                    }
+                    style={{ fontSize: 9.5 }}
+                  >
+                    {ev.status}
+                  </span>
+                </div>
+                <div style={{ color: "var(--ink-secondary)", lineHeight: 1.4 }}>{ev.statement}</div>
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -357,7 +468,7 @@ export function RecommendationCard({
             </button>
             {userRole !== "MANAGER" && (
               <span style={{ fontSize: 11.5, color: "var(--amber)" }}>
-                Note: Signed in as Advisor — server will require Service Manager approval (&gt;$75).
+                Signed in as Advisor — server enforces Service Manager approval (&gt;$75). Use Topbar Role Switch to approve.
               </span>
             )}
           </>
@@ -386,15 +497,56 @@ export function RecommendationCard({
         )}
 
         {canReplan && (
-          <button
-            type="button"
-            className="btn"
-            disabled={loading}
-            onClick={() => onReplanDelay(25)}
-            title="Simulate courier arriving +25m late and compute minimal disruption replan"
-          >
-            <Clock size={13} /> Report +25m delay &amp; replan
-          </button>
+          <div style={{ display: "inline-flex", gap: 5, alignItems: "center", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="btn"
+              disabled={loading}
+              onClick={() => onReplanDelay(25)}
+              title="Simulate courier arriving +25m late and compute minimal disruption replan"
+            >
+              <Clock size={13} /> Report +25m delay &amp; replan
+            </button>
+            {[10, 45].map((mins) => (
+              <button
+                key={mins}
+                type="button"
+                className="btn btn-sm"
+                disabled={loading}
+                onClick={() => onReplanDelay(mins)}
+                title={`Simulate +${mins}m courier delay`}
+              >
+                +{mins}m
+              </button>
+            ))}
+            {onDisrupt && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={loading}
+                  onClick={() => onDisrupt({ disruption_type: "tech_absence" })}
+                  title="Inject primary technician absence and cascade to certified spillover bay"
+                >
+                  <UserX size={12} /> Tech Absent
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={loading}
+                  onClick={() =>
+                    onDisrupt({
+                      disruption_type: "stockout",
+                      stockout_store_id: resolution?.selected_store?.store_id || "STORE-03",
+                    })
+                  }
+                  title="Inject live stockout at selected supplier and reroute"
+                >
+                  <PackageX size={12} /> Store Stockout
+                </button>
+              </>
+            )}
+          </div>
         )}
 
         {plans.length > 0 && (
@@ -440,6 +592,11 @@ export function RecommendationCard({
                           Backfill: {alt.backfill_minutes}m · Changes: {alt.changed_assignments_count ?? 0} · Est. net:{" "}
                           <strong>{money(alt.net_capacity_value_usd)}</strong>
                         </div>
+                        {alt.total_co2_saved_kg > 0 && (
+                          <div style={{ color: "var(--emerald)", fontSize: 11, marginTop: 2 }}>
+                            {alt.courier_mode} · -{alt.total_co2_saved_kg} kg CO₂e
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div style={{ color: "var(--crimson)" }}>{alt.selection_reason}</div>
@@ -451,13 +608,13 @@ export function RecommendationCard({
           )}
 
           <div className="meta-label" style={{ marginBottom: 8 }}>
-            JOINT SUPPLIER + SCHEDULE EVALUATION (FRESHNESS · MARGIN · DISRUPTION · REJECTION REASONS)
+            JOINT SUPPLIER + SCHEDULE EVALUATION (FRESHNESS · MARGIN · SUSTAINABILITY · REJECTION REASONS)
           </div>
           <div className="table-scroll">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Supplier &amp; Freshness</th>
+                  <th>Supplier &amp; Sustainability</th>
                   <th>Stock</th>
                   <th>ETA (±uncert.)</th>
                   <th>Cost</th>
@@ -476,6 +633,11 @@ export function RecommendationCard({
                       <div style={{ fontSize: 11, color: "var(--ink-muted)" }}>
                         {p.stock_freshness || "Verified"} · {p.staging_requirements}
                       </div>
+                      {p.courier_mode && (
+                        <div style={{ fontSize: 10.5, color: "var(--emerald)", marginTop: 2 }}>
+                          {p.courier_mode} ({p.total_co2_saved_kg ?? p.co2_avoided_kg ?? 0} kg CO₂e avoided)
+                        </div>
+                      )}
                     </td>
                     <td style={{ fontFamily: "var(--font-mono)" }}>{p.reservable_stock} live</td>
                     <td style={{ fontFamily: "var(--font-mono)" }}>

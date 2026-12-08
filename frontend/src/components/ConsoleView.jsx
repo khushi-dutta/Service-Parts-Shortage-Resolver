@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from "react";
-import { Bot, Play, ShieldCheck, Sliders, Zap } from "lucide-react";
+import { Bot, Code2, FileSpreadsheet, Play, Radio, ShieldCheck, Sliders, Swords, X, Zap } from "lucide-react";
 import { apiJson } from "../api/client";
+import { BeatPopcornChallenge } from "./BeatPopcornChallenge";
+import { CsvImportModal } from "./CsvImportModal";
 import { FulfillmentPanel } from "./FulfillmentPanel";
 import { GanttTimeline } from "./GanttTimeline";
 import { RecommendationCard } from "./RecommendationCard";
@@ -19,17 +21,23 @@ export function ConsoleView({
   runScenario,
   handleLockDecision,
   onReplanDelay,
+  onDisrupt,
   onCheckProviderStatus,
   onRetryReserve,
   scenarioCatalog,
   toneBadgeClass,
   onOpenCopilot,
   onGoToDiagnostics,
+  onCsvImported,
   token,
   role,
   refreshDashboard,
 }) {
   const [vinCheck, setVinCheck] = useState(null);
+  const [apcContracts, setApcContracts] = useState(null);
+  const [apcOpen, setApcOpen] = useState(false);
+  const [challengeOpen, setChallengeOpen] = useState(false);
+  const [csvOpen, setCsvOpen] = useState(false);
 
   async function checkVinIdentity() {
     const vin = (customForm.vin || "").trim();
@@ -39,6 +47,19 @@ export function ConsoleView({
       setVinCheck(data);
     } catch (err) {
       setVinCheck({ vehicle_label: err.message, fitment_note: "Lookup error" });
+    }
+  }
+
+  async function openApcModal() {
+    setApcOpen(true);
+    try {
+      const data = await apiJson(
+        `/api/apc/contracts?ro_id=${encodeURIComponent(selectedRo)}&part_id=${encodeURIComponent(activePart)}&bay_id=${encodeURIComponent(activeBayId)}`,
+        { token, role }
+      );
+      setApcContracts(data);
+    } catch {
+      setApcContracts(null);
     }
   }
 
@@ -91,13 +112,63 @@ export function ConsoleView({
   const primaryScenarios = useMemo(
     () =>
       (scenarioCatalog || []).filter((s) =>
-        ["flagship", "routine", "approval", "reconciliation", "infeasible", "vip"].includes(s.category)
+        ["flagship", "routine", "approval", "reconciliation", "infeasible", "fallback", "vip"].includes(s.category)
       ),
     [scenarioCatalog]
   );
 
   return (
     <>
+      {/* Live Tekion ARC Webhook Feed + APC Contract Button */}
+      <div
+        className="card"
+        style={{
+          marginBottom: 14,
+          padding: "10px 14px",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 12.5 }}>
+          <span className="badge badge-accent">
+            <Radio size={11} /> TEKION ARC EVENT
+          </span>
+          <span style={{ color: "var(--ink-secondary)" }}>
+            {resolution
+              ? `${resolution.run_id} · ${resolution.decision_latency_display} CP-SAT solve · ${resolution.lifecycle_stage}`
+              : `Bay 04 · ${selectedRo} flagged ${activePart} shortage ($${baselineExposure} idle exposure)`}
+          </span>
+        </div>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className={`btn btn-sm ${challengeOpen ? "btn-primary" : ""}`}
+            onClick={() => setChallengeOpen((v) => !v)}
+          >
+            <Swords size={12} /> {challengeOpen ? "Hide Beat Popcorn" : "Beat Popcorn Challenge"}
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => setCsvOpen(true)}>
+            <FileSpreadsheet size={12} /> Import Custom CSV
+          </button>
+          <button type="button" className="btn btn-sm" onClick={openApcModal}>
+            <Code2 size={12} /> Tekion APC Contracts
+          </button>
+        </div>
+      </div>
+
+      {challengeOpen && (
+        <BeatPopcornChallenge
+          dashboard={dashboard}
+          selectedRo={selectedRo}
+          activeScenario={resolution?.scenario || "judge_case"}
+          token={token}
+          role={role}
+        />
+      )}
+
       {/* 1. Recovery Plan Recommendation Card */}
       <RecommendationCard
         resolution={resolution}
@@ -114,6 +185,10 @@ export function ConsoleView({
         }
         onLockDecision={handleLockDecision}
         onReplanDelay={onReplanDelay}
+        onDisrupt={onDisrupt}
+        onRescueCircular={() =>
+          runScenario("no_stock_sisters", selectedRo, null, { allowCircular: true })
+        }
         onCheckProviderStatus={onCheckProviderStatus}
         onRetryReserve={onRetryReserve}
         onGoToDiagnostics={onGoToDiagnostics}
@@ -147,7 +222,7 @@ export function ConsoleView({
           <div>
             <div className="card-eyebrow">SHORTAGE SCENARIOS &amp; PRACTICAL CONSTRAINTS</div>
             <div className="card-subtitle">
-              Test routine, approval, uncertain reservation, and infeasible cases — or adjust bay, lift, movability, and deadline constraints.
+              Test routine, approval, uncertain reservation, circular fallback, and infeasible cases — or adjust bay, lift, movability, and deadline constraints.
             </div>
           </div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -289,7 +364,7 @@ export function ConsoleView({
               />
             </label>
             <label style={{ fontSize: 11.5, color: "var(--ink-secondary)" }}>
-              VIN (17-char optional)
+              VIN (vPIC + NHTSA Recalls)
               <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
                 <input
                   className="input-text"
@@ -306,6 +381,11 @@ export function ConsoleView({
               {vinCheck && (
                 <div style={{ fontSize: 10.5, color: "var(--ink-muted)", marginTop: 3 }}>
                   {vinCheck.vehicle_label || "Offline"} — {vinCheck.fitment_note}
+                  {vinCheck.open_recalls_count > 0 && (
+                    <span className="badge badge-crimson" style={{ marginLeft: 4 }}>
+                      {vinCheck.open_recalls_count} Open NHTSA Recall(s)
+                    </span>
+                  )}
                 </div>
               )}
             </label>
@@ -377,6 +457,67 @@ export function ConsoleView({
           ))}
         </div>
       </div>
+
+      {/* Custom Dealership CSV Importer Modal */}
+      <CsvImportModal
+        open={csvOpen}
+        onClose={() => setCsvOpen(false)}
+        token={token}
+        role={role}
+        onImported={async (data) => {
+          if (onCsvImported) await onCsvImported(data);
+        }}
+      />
+
+      {/* Tekion APC Contract Schema Modal */}
+      {apcOpen && (
+        <div className="drawer-backdrop" onClick={() => setApcOpen(false)}>
+          <div
+            className="copilot-drawer"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Tekion APC Contracts"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="card-header" style={{ marginBottom: 8 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Code2 size={17} style={{ color: "var(--accent)" }} />
+                <strong>Tekion Automotive Partner Cloud (APC) Contracts</strong>
+              </div>
+              <button className="btn btn-sm" onClick={() => setApcOpen(false)} aria-label="Close APC Modal">
+                <X size={14} />
+              </button>
+            </div>
+            <p style={{ fontSize: 12, color: "var(--ink-muted)", marginTop: 0 }}>
+              {apcContracts?.scope_note || "Loading Tekion APC schema contracts..."}
+            </p>
+            <div className="copilot-messages">
+              {(apcContracts?.contracts || []).map((c) => (
+                <div
+                  key={c.name}
+                  style={{
+                    background: "var(--bg-subtle)",
+                    border: "1px solid var(--border-hairline)",
+                    borderRadius: 8,
+                    padding: "10px 12px",
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4, flexWrap: "wrap", gap: 6 }}>
+                    <strong style={{ fontSize: 12.5 }}>{c.name}</strong>
+                    <span className="badge badge-accent">{c.direction}</span>
+                  </div>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, color: "var(--emerald)", marginBottom: 6 }}>
+                    {c.endpoint}
+                  </div>
+                  <pre style={{ margin: 0, fontSize: 11, overflowX: "auto", color: "var(--ink-secondary)" }}>
+                    {JSON.stringify(c.payload, null, 2)}
+                  </pre>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

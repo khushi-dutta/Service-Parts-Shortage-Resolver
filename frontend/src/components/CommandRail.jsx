@@ -17,10 +17,10 @@ export function CommandRail({
     <aside className="app-rail">
       <div>
         <div className="brand-lockup">
-          <div className="brand-mark">SR</div>
+          <div className="brand-mark">P</div>
           <div>
-            <div className="brand-name">Shortage Resolver</div>
-            <div className="brand-sub">Advisor Decision Desk</div>
+            <div className="brand-name">Popcorn</div>
+            <div className="brand-sub">Tekion ARC Recovery Desk</div>
           </div>
         </div>
 

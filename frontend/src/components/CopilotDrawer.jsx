@@ -1,5 +1,5 @@
-import React, { useEffect, useRef } from "react";
-import { Bot, Cpu, MessagesSquare, Play, Send, X } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Bot, Cpu, MessagesSquare, Mic, MicOff, Play, Send, X } from "lucide-react";
 
 const COPILOT_PROMPTS = [
   "Why this supplier?",
@@ -23,16 +23,67 @@ export function CopilotDrawer({
   runRaceTest,
 }) {
   const inputRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const [listening, setListening] = useState(false);
+  const [voiceNote, setVoiceNote] = useState("");
   const localThreadRef = useRef(
     copilotThreadId || `copilot-${Math.random().toString(36).slice(2, 10)}`
   );
   const effectiveThreadId = copilotThreadId || localThreadRef.current;
 
+  const speechSupported =
+    typeof window !== "undefined" &&
+    Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
   useEffect(() => {
     if (copilotOpen) {
       setTimeout(() => inputRef.current?.focus(), 20);
     }
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
+    };
   }, [copilotOpen]);
+
+  function toggleVoice() {
+    if (!speechSupported) {
+      setVoiceNote("Browser voice API unavailable here — type or click a prompt above.");
+      return;
+    }
+    if (listening && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setListening(false);
+      return;
+    }
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const rec = new SpeechRec();
+    rec.lang = "en-US";
+    rec.interimResults = false;
+    rec.maxAlternatives = 1;
+    rec.onresult = (event) => {
+      const transcript = event.results?.[0]?.[0]?.transcript || "";
+      if (transcript) {
+        setCopilotInput(transcript);
+        setVoiceNote(`Captured voice: "${transcript}"`);
+        sendCopilot(transcript, effectiveThreadId);
+      }
+      setListening(false);
+    };
+    rec.onerror = () => {
+      setListening(false);
+      setVoiceNote("Microphone permission denied or unavailable.");
+    };
+    rec.onend = () => setListening(false);
+    recognitionRef.current = rec;
+    setVoiceNote("Listening for shop floor voice command...");
+    setListening(true);
+    rec.start();
+  }
 
   if (!copilotOpen) return null;
 
@@ -53,7 +104,7 @@ export function CopilotDrawer({
             <strong id="copilot-drawer-title">Service Advisor Assistant</strong>
             <span className="badge badge-stone" style={{ textTransform: "none" }}>
               <MessagesSquare size={10} />
-              {userTurns > 1 ? `Multi-Turn (${userTurns})` : "Optional AI Assistant"}
+              {userTurns > 1 ? `Multi-Turn (${userTurns})` : "Voice & Text Grounded AI"}
             </span>
           </div>
           <button
@@ -163,6 +214,12 @@ export function CopilotDrawer({
           )}
         </div>
 
+        {voiceNote && (
+          <div style={{ fontSize: 11.5, color: listening ? "var(--emerald)" : "var(--ink-muted)", marginBottom: 6 }}>
+            {voiceNote}
+          </div>
+        )}
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
@@ -175,11 +232,20 @@ export function CopilotDrawer({
             borderTop: "1px solid var(--border-hairline)",
           }}
         >
+          <button
+            type="button"
+            className={`btn ${listening ? "btn-danger" : ""}`}
+            onClick={toggleVoice}
+            title={speechSupported ? "Hands-free voice command (Web Speech API)" : "Voice command (Chrome/Edge Web Speech API)"}
+            aria-label="Voice Command"
+          >
+            {listening ? <MicOff size={14} /> : <Mic size={14} />}
+          </button>
           <input
             ref={inputRef}
             className="input-text"
             aria-label="Ask Service Advisor Assistant"
-            placeholder="Ask: Why this store? What if the courier is late? Which promise is at risk?"
+            placeholder="Ask or speak: Why this store? What if the courier is late?"
             value={copilotInput}
             onChange={(e) => setCopilotInput(e.target.value)}
           />
