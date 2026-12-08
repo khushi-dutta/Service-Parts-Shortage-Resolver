@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 import csv
 import io
 import json
@@ -36,6 +36,7 @@ from .challenge import run_beat_popcorn_challenge
 from .csv_importer import (
     SAMPLE_DEALERSHIP_CSV,
     clear_csv_sandboxes,
+    find_csv_sandbox_for_lock,
     find_csv_sandbox_for_ro,
     find_csv_sandbox_for_run,
     get_csv_sandbox,
@@ -1288,31 +1289,58 @@ def _decide_lock(
     raise HTTPException(status_code=409, detail="Workflow checkpoint is missing. Review the reservation before continuing.")
 
 
+@contextmanager
+def _session_for_lock(db: Session, tenant_id: str, lock_id: str) -> Generator[Session, None, None]:
+    sandbox = find_csv_sandbox_for_lock(tenant_id, lock_id)
+    if sandbox:
+        with sandbox.SessionLocal() as sdb:
+            yield sdb
+    else:
+        yield db
+
+
 @app.post("/api/customer-sms/acknowledge")
 def acknowledge_customer_sms(
     req: CustomerSmsAckRequest,
     db: Session = Depends(get_db),
+    request: Request = None,
 ) -> Dict[str, Any]:
     if get_integration_mode() == "live":
         raise HTTPException(status_code=403, detail="This simulation endpoint is disabled in live mode.")
-    ro = db.query(RepairOrder).filter(RepairOrder.id == req.ro_id).first()
-    if not ro:
-        raise HTTPException(status_code=404, detail=f"Repair order {req.ro_id} not found")
-    if "Simulated customer reply recorded" not in ro.notes:
-        ro.notes = f"{ro.notes} [Simulated customer reply recorded]"
-    audit = (
-        db.query(AuditLog)
-        .filter(AuditLog.run_id == req.run_id)
-        .first()
-        if req.run_id
-        else db.query(AuditLog).filter(AuditLog.ro_id == req.ro_id).order_by(AuditLog.id.desc()).first()
-    )
-    if audit and "[Simulated SMS Reply]" not in audit.rationale:
-        audit.rationale = f"{audit.rationale} [Simulated SMS Reply]"
-        db.flush()
-        assign_audit_chain_hashes(db, audit)
-    db.commit()
-    return {"status": "SIMULATED_REPLY_RECORDED", "ro_id": req.ro_id}
+    tenant_id, _ = _scope_from_request(request)
+
+    def _apply_ack(target_db: Session) -> Dict[str, Any]:
+        ro = target_db.query(RepairOrder).filter(RepairOrder.id == req.ro_id, RepairOrder.tenant_id == tenant_id).first()
+        if not ro:
+            raise HTTPException(status_code=404, detail=f"Repair order {req.ro_id} not found")
+        if "Simulated customer reply recorded" not in ro.notes:
+            ro.notes = f"{ro.notes} [Simulated customer reply recorded]"
+        audit = (
+            target_db.query(AuditLog)
+            .filter(AuditLog.run_id == req.run_id, AuditLog.tenant_id == tenant_id)
+            .first()
+            if req.run_id
+            else target_db.query(AuditLog)
+            .filter(AuditLog.ro_id == req.ro_id, AuditLog.tenant_id == tenant_id)
+            .order_by(AuditLog.id.desc())
+            .first()
+        )
+        if audit and "[Simulated SMS Reply]" not in audit.rationale:
+            audit.rationale = f"{audit.rationale} [Simulated SMS Reply]"
+            target_db.flush()
+            assign_audit_chain_hashes(target_db, audit)
+        target_db.commit()
+        return {"status": "SIMULATED_REPLY_RECORDED", "ro_id": req.ro_id}
+
+    sb = find_csv_sandbox_for_run(tenant_id, req.run_id) if req.run_id else None
+    if not sb:
+        active_ro = db.query(RepairOrder).filter(RepairOrder.id == req.ro_id, RepairOrder.tenant_id == tenant_id).first()
+        if not active_ro:
+            sb = find_csv_sandbox_for_ro(tenant_id, req.ro_id)
+    if sb:
+        with sb.SessionLocal() as sdb:
+            return _apply_ack(sdb)
+    return _apply_ack(db)
 
 
 @app.post("/api/locks/{lock_id}/approve")
@@ -1331,7 +1359,8 @@ def approve_lock(
             comment=decision.comment,
             expected_plan_version=decision.expected_plan_version,
         )
-    return _decide_lock(db=db, lock_id=lock_id, decision=effective_decision, approve=True, tenant_id=tenant_id)
+    with _session_for_lock(db, tenant_id, lock_id) as target_db:
+        return _decide_lock(db=target_db, lock_id=lock_id, decision=effective_decision, approve=True, tenant_id=tenant_id)
 
 
 @app.post("/api/locks/{lock_id}/reject")
@@ -1350,7 +1379,8 @@ def reject_lock(
             comment=decision.comment,
             expected_plan_version=decision.expected_plan_version,
         )
-    return _decide_lock(db=db, lock_id=lock_id, decision=effective_decision, approve=False, tenant_id=tenant_id)
+    with _session_for_lock(db, tenant_id, lock_id) as target_db:
+        return _decide_lock(db=target_db, lock_id=lock_id, decision=effective_decision, approve=False, tenant_id=tenant_id)
 
 
 @app.post("/api/locks/{lock_id}/cancel")
@@ -1360,6 +1390,11 @@ def cancel_lock(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     tenant_id, _ = _scope_from_request(request)
+    with _session_for_lock(db, tenant_id, lock_id) as target_db:
+        return _cancel_lock_in_db(target_db, lock_id, tenant_id)
+
+
+def _cancel_lock_in_db(db: Session, lock_id: str, tenant_id: str) -> Dict[str, Any]:
     begin_atomic_tx(db, advisory_key=f"manager-decision:{lock_id}")
     try:
         lock = (
@@ -1442,20 +1477,21 @@ def lookup_lock_provider_status(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     tenant_id, _ = _scope_from_request(request)
-    lock = db.query(InventoryLock).filter(InventoryLock.id == lock_id, InventoryLock.tenant_id == tenant_id).first()
-    attempt = db.get(ReservationAttempt, lock_id)
-    if not lock:
-        raise HTTPException(status_code=404, detail="Reservation lock not found")
-    client = get_arc_client()
-    provider_status = client.lookup_reservation_status(lock_id)
-    return {
-        "lock_id": lock_id,
-        "operation_id": lock_id,
-        "local_lock_status": lock.status,
-        "local_attempt_status": attempt.status if attempt else "NONE",
-        "integration_mode": get_integration_mode(),
-        "provider_lookup": provider_status,
-    }
+    with _session_for_lock(db, tenant_id, lock_id) as target_db:
+        lock = target_db.query(InventoryLock).filter(InventoryLock.id == lock_id, InventoryLock.tenant_id == tenant_id).first()
+        attempt = target_db.get(ReservationAttempt, lock_id)
+        if not lock:
+            raise HTTPException(status_code=404, detail="Reservation lock not found")
+        client = get_arc_client()
+        provider_status = client.lookup_reservation_status(lock_id)
+        return {
+            "lock_id": lock_id,
+            "operation_id": lock_id,
+            "local_lock_status": lock.status,
+            "local_attempt_status": attempt.status if attempt else "NONE",
+            "integration_mode": get_integration_mode(),
+            "provider_lookup": provider_status,
+        }
 
 
 @app.post("/api/locks/{lock_id}/retry-reserve")
@@ -1467,6 +1503,11 @@ def safe_retry_reserve(
 ) -> Dict[str, Any]:
     """Reconcile via status lookup first; only submit idempotent reserve if provider has no record."""
     tenant_id, _ = _scope_from_request(request)
+    with _session_for_lock(db, tenant_id, lock_id) as target_db:
+        return _safe_retry_in_db(target_db, lock_id, manager, tenant_id)
+
+
+def _safe_retry_in_db(db: Session, lock_id: str, manager: str, tenant_id: str) -> Dict[str, Any]:
     begin_atomic_tx(db, advisory_key=f"manager-decision:{lock_id}")
     try:
         lock = (
@@ -1627,6 +1668,11 @@ def reconcile_reservation(
     request: Request = None,
 ) -> Dict[str, Any]:
     tenant_id, _ = _scope_from_request(request)
+    with _session_for_lock(db, tenant_id, lock_id) as target_db:
+        return _reconcile_in_db(target_db, lock_id, decision, manager, tenant_id)
+
+
+def _reconcile_in_db(db: Session, lock_id: str, decision: ReconcileRequest, manager: str, tenant_id: str) -> Dict[str, Any]:
     begin_atomic_tx(db, advisory_key=f"manager-decision:{lock_id}")
     try:
         lock = (
@@ -1774,6 +1820,7 @@ def _handle_fulfillment_action(
         {
             "lock_id": lock_id,
             "ro_id": lock.ro_id,
+            "tenant_id": tenant_id,
             "action": action,
             "lifecycle_stage": stage_code,
         },
@@ -1804,7 +1851,8 @@ def simulate_fulfillment(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     tenant_id, _ = _scope_from_request(request)
-    return _handle_fulfillment_action(lock_id, action, db, tenant_id=tenant_id)
+    with _session_for_lock(db, tenant_id, lock_id) as target_db:
+        return _handle_fulfillment_action(lock_id, action, target_db, tenant_id=tenant_id)
 
 
 @app.post("/api/locks/{lock_id}/fulfillment/{action}")
@@ -1822,7 +1870,8 @@ def fulfillment_transition(
     db: Session = Depends(get_db),
 ) -> Dict[str, Any]:
     tenant_id, _ = _scope_from_request(request)
-    return _handle_fulfillment_action(lock_id, action, db, tenant_id=tenant_id)
+    with _session_for_lock(db, tenant_id, lock_id) as target_db:
+        return _handle_fulfillment_action(lock_id, action, target_db, tenant_id=tenant_id)
 
 
 FRONTEND_DIST = Path(__file__).resolve().parent.parent.parent / "frontend" / "dist"

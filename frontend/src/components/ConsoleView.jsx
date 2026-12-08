@@ -65,10 +65,14 @@ export function ConsoleView({
     }
   }
 
-  const activeRoObj = useMemo(
-    () => (dashboard?.repair_orders || []).find((r) => r.id === (resolution?.ro_id || selectedRo)),
-    [dashboard, resolution, selectedRo]
-  );
+  const activeRoObj = useMemo(() => {
+    const target = resolution?.ro_id || selectedRo;
+    const pool =
+      resolution?.scenario === "custom_shortage" && importedScenario?.sandbox_context?.repair_orders?.length
+        ? importedScenario.sandbox_context.repair_orders
+        : dashboard?.repair_orders || [];
+    return pool.find((r) => r.id === target) || (dashboard?.repair_orders || []).find((r) => r.id === target);
+  }, [dashboard, importedScenario, resolution, selectedRo]);
 
   const activePart = resolution?.part_id || activeRoObj?.required_part_id || "BC-902";
   const activeBayId = resolution?.bay_id || activeRoObj?.bay_id || "BAY-04";

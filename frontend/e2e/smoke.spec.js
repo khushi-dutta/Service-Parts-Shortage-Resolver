@@ -119,7 +119,7 @@ test("rejection, duplicate lock, uncertain reservation reconciliation, and navig
   await page.getByRole("button", { name: /Report \+25m delay & replan/i }).click();
   expect((await replanResp).ok()).toBeTruthy();
   await expect(page.getByText(/What changed\? \(v1 → v2\)/i)).toBeVisible();
-  await expect(page.getByText(/Renewed approval required/i)).toBeVisible();
+  await expect(page.getByText(/Renewed approval required/i).first()).toBeVisible();
 });
 
 test("advisor role cannot approve >$75 transfers on the server", async ({ page }) => {
@@ -137,6 +137,11 @@ test("advisor role cannot approve >$75 transfers on the server", async ({ page }
 });
 
 test("judge additions: evidence panel, beat popcorn, live disruptions, phone companion QR sync, and CSV import", async ({ page, context }) => {
+  const browserErrors = [];
+  page.on("pageerror", (err) => browserErrors.push(err.message));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") browserErrors.push(msg.text());
+  });
   await resetBackend(page);
   await signInUi(page, "MANAGER", MANAGER_PIN);
 
@@ -199,4 +204,11 @@ test("judge additions: evidence panel, beat popcorn, live disruptions, phone com
   expect(reqBody.ro_id).toBe("RO #9101");
   expect(reqBody.sandbox_id).toBeTruthy();
   await expect(page.getByText(/Holds 13:30/i)).toBeVisible({ timeout: 15_000 });
+
+  // 6. Complete customer journey on imported CSV (SMS ack + demo courier dispatch) with zero console errors
+  await page.getByRole("button", { name: /Simulate Customer Reply/i }).click();
+  await expect(page.getByText(/Simulated reply recorded/i).first()).toBeVisible({ timeout: 10_000 });
+  await page.getByRole("button", { name: /Book demo courier/i }).click();
+  await expect(page.getByText(/Courier reference/i).first()).toBeVisible({ timeout: 10_000 });
+  expect(browserErrors).toEqual([]);
 });

@@ -590,11 +590,15 @@ export default function App() {
     async (data) => {
       setImportedScenario(data || null);
       setCustomPromiseMinutes(data?.promised_completion_minutes || null);
+      setSmsConfirmed(false);
       if (data?.primary_stalled_ro_id) {
         setSelectedRo(data.primary_stalled_ro_id);
       }
       if (data?.resolution) {
-        setResolution(data.resolution);
+        setResolution({
+          ...data.resolution,
+          sandbox_id: data.sandbox_id || null,
+        });
       }
       await fetchDashboard();
       showToast(

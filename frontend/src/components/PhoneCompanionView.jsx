@@ -6,6 +6,7 @@ export function PhoneCompanionView({ roId, companionToken: propToken }) {
   const [loading, setLoading] = useState(true);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
+  const [authFailed, setAuthFailed] = useState(false);
   const [sseLive, setSseLive] = useState(false);
 
   const decodedRo = decodeURIComponent(roId || "RO #4821");
@@ -16,6 +17,7 @@ export function PhoneCompanionView({ roId, companionToken: propToken }) {
   const fetchStatus = useCallback(async () => {
     if (!companionToken) {
       setError("Signed customer companion link required. Scan the latest QR code from your service advisor.");
+      setAuthFailed(true);
       setLoading(false);
       return;
     }
@@ -31,11 +33,15 @@ export function PhoneCompanionView({ roId, companionToken: propToken }) {
         } catch {
           // ignore
         }
+        if (resp.status === 401 || resp.status === 403 || resp.status === 404) {
+          setAuthFailed(true);
+        }
         throw new Error(detail);
       }
       const data = await resp.json();
       setStatus(data);
       setError("");
+      setAuthFailed(false);
     } catch (err) {
       setError(err.message || "Unable to load repair status");
     } finally {
@@ -45,13 +51,13 @@ export function PhoneCompanionView({ roId, companionToken: propToken }) {
 
   useEffect(() => {
     fetchStatus();
-    if (!companionToken) return undefined;
+    if (!companionToken || authFailed) return undefined;
     const timer = setInterval(fetchStatus, 2500);
     return () => clearInterval(timer);
-  }, [companionToken, fetchStatus]);
+  }, [companionToken, authFailed, fetchStatus]);
 
   useEffect(() => {
-    if (!companionToken || typeof EventSource === "undefined") return undefined;
+    if (!companionToken || authFailed || typeof EventSource === "undefined") return undefined;
     const es = new EventSource(
       `/api/companion/${encodeURIComponent(decodedRo)}/events?token=${encodeURIComponent(companionToken)}`
     );
@@ -64,7 +70,7 @@ export function PhoneCompanionView({ roId, companionToken: propToken }) {
       es.close();
       setSseLive(false);
     };
-  }, [companionToken, decodedRo, fetchStatus]);
+  }, [companionToken, authFailed, decodedRo, fetchStatus]);
 
   async function sendConfirm(action, note) {
     if (!companionToken) {

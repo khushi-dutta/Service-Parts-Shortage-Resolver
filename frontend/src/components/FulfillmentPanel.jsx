@@ -23,26 +23,39 @@ export function FulfillmentPanel({
   const [error, setError] = useState("");
   const [showCompanion, setShowCompanion] = useState(false);
   const [qrInfo, setQrInfo] = useState(null);
+  const [qrError, setQrError] = useState("");
 
   const targetRo = resolution?.ro_id || selectedRo;
   const phoneConfirm = dashboard?.companion_confirmations?.[targetRo];
 
   useEffect(() => {
+    setReceipt(null);
+    setError("");
+  }, [lockId, targetRo]);
+
+  useEffect(() => {
     if (!showCompanion) return;
     let cancelled = false;
     setQrInfo(null);
-    apiJson(`/api/companion/${encodeURIComponent(targetRo)}/qr?origin=${encodeURIComponent(window.location.origin)}`, {
+    setQrError("");
+    const qs = new URLSearchParams({ origin: window.location.origin });
+    if (resolution?.sandbox_id) {
+      qs.set("sandbox_id", resolution.sandbox_id);
+    }
+    apiJson(`/api/companion/${encodeURIComponent(targetRo)}/qr?${qs.toString()}`, {
       token,
       role,
     })
       .then((data) => {
         if (!cancelled && data?.svg_data_uri) setQrInfo(data);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (!cancelled) setQrError(err?.message || "Unable to generate signed QR link.");
+      });
     return () => {
       cancelled = true;
     };
-  }, [showCompanion, targetRo, token, role]);
+  }, [showCompanion, targetRo, resolution?.run_id, resolution?.sandbox_id, token, role]);
 
   const receipt = updatedReceipt || initial || {};
   const canFulfill = Boolean(
@@ -288,6 +301,8 @@ export function FulfillmentPanel({
                   >
                     <ExternalLink size={11} /> Open Phone View
                   </a>
+                ) : qrError ? (
+                  <span className="badge badge-crimson">{qrError}</span>
                 ) : (
                   <span className="badge badge-stone">Signing customer link...</span>
                 )}
@@ -311,7 +326,14 @@ export function FulfillmentPanel({
                 <img
                   src={qrInfo.svg_data_uri}
                   alt={`QR code for ${targetRo} phone companion`}
-                  style={{ width: 88, height: 88, borderRadius: 6, background: "#fff", padding: 3 }}
+                  style={{
+                    width: 148,
+                    height: 148,
+                    borderRadius: 6,
+                    background: "#fff",
+                    padding: 8,
+                    imageRendering: "pixelated",
+                  }}
                 />
                 <div style={{ flex: 1, minWidth: 180, fontSize: 11.5, color: "var(--ink-secondary)", lineHeight: 1.5 }}>
                   <div style={{ fontWeight: 700, color: "var(--ink-primary)", display: "flex", alignItems: "center", gap: 5 }}>
@@ -387,7 +409,8 @@ export function FulfillmentPanel({
                   Technician Inspection Note ({activeRoObj?.bay_id || "BAY-04"})
                 </div>
                 <div>
-                  Seized caliper piston confirmed; replacement {resolution?.part_id || "BC-902"} dispatched via{" "}
+                  Technician confirmed replacement {resolution?.part_id || activeRoObj?.required_part_id || "BC-902"} on{" "}
+                  {activeRoObj?.vehicle || "customer vehicle"} · dispatched via{" "}
                   <strong>{resolution?.sustainability?.courier_mode || "EV Parts Shuttle"}</strong>. Target finish:{" "}
                   <strong>{resolution?.projected_completion_clock || "13:45"} PT</strong>.
                 </div>

@@ -187,6 +187,39 @@ def test_five_judge_interactive_additions_end_to_end() -> None:
         assert csv_challenge.json()["judge_pick"]["feasible"] is False
         assert csv_challenge.json()["popcorn_pick"]["feasible"] is True
 
+        # CSV customer journey actions (SMS acknowledge + fulfillment steps + companion QR) succeed cleanly
+        csv_ro = imp_body["primary_stalled_ro_id"]
+        csv_run = imp_body["resolution"]["run_id"]
+        csv_lock = imp_body["resolution"]["lock_id"]
+        assert client.post("/api/customer-sms/acknowledge", json={"ro_id": csv_ro, "run_id": csv_run}, headers=headers).status_code == 200
+        assert client.post(f"/api/locks/{csv_lock}/demo-fulfillment/book-courier", headers=headers).status_code == 200
+        assert client.post(f"/api/locks/{csv_lock}/demo-fulfillment/mark-delivered", headers=headers).status_code == 200
+        assert client.post(f"/api/locks/{csv_lock}/demo-fulfillment/complete-repair", headers=headers).status_code == 200
+        csv_qr = client.get(f"/api/companion/RO%20%239101/qr?sandbox_id={imp_body['sandbox_id']}", headers=headers)
+        assert csv_qr.status_code == 200
+        csv_tok = csv_qr.json()["companion_token"]
+        assert client.get(f"/api/companion/RO%20%239101?token={csv_tok}").json()["step_number"] == 4
+
+
+def test_qr_encoder_decodes_long_signed_companion_urls_without_truncation() -> None:
+    import numpy as np
+    from PIL import Image
+    import pyzbar.pyzbar as zbar
+    from app.qr_svg import _build_qr_matrix
+    from app.security import issue_companion_token
+
+    tok = issue_companion_token("RO #4821", tenant_id="TENANT-DEMO", sandbox_id="CSV-1234567890")["token"]
+    signed_url = f"http://192.168.1.42:8001/companion/RO%20%234821?token={tok}"
+    assert len(signed_url) > 250
+
+    matrix = _build_qr_matrix(signed_url)
+    arr = np.array([[0 if cell == 1 else 255 for cell in row] for row in matrix], dtype=np.uint8)
+    arr = np.pad(arr, 4, constant_values=255)
+    img = Image.fromarray(np.repeat(np.repeat(arr, 6, axis=0), 6, axis=1))
+    decoded = zbar.decode(img)
+    assert decoded, "QR SVG must decode cleanly"
+    assert decoded[0].data.decode("utf-8") == signed_url
+
 
 def test_stress_invalid_csv_impossible_deadline_repeat_actions_and_reset() -> None:
     rate_limiter.reset()

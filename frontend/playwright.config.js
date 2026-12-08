@@ -23,6 +23,7 @@ export default defineConfig({
           AUTH_SECRET_KEY: "",
           DATABASE_URL: "sqlite:///e2e-resolver.db",
           CHECKPOINT_DB_PATH: "e2e-graph.db",
+          RATE_LIMIT_AUTH_PER_MIN: "30",
           ARC_API_BASE_URL: "",
           GEMINI_API_KEY: "",
           OPENAI_API_KEY: "",

@@ -1,4 +1,4 @@
-"""Pure-Python ISO/IEC 18004 QR Code SVG generator (Byte mode, ECC Level M) + LAN IP helper."""
+"""Pure-Python ISO/IEC 18004 QR Code SVG generator (Byte mode, ECC Level M, V2-V16) + LAN IP helper."""
 from __future__ import annotations
 
 import base64
@@ -48,7 +48,18 @@ def _rs_encode(data: List[int], ec_count: int) -> List[int]:
     return res[len(data) :]
 
 
-# Version specs for ECC Level M: (version, total_data_codewords, ec_per_block, blocks_g1, data_g1, blocks_g2, data_g2, align_centers)
+def _version_bch(ver: int) -> int:
+    """Compute 18-bit Golay BCH(18, 6) version info codeword for QR versions >= 7."""
+    val = ver << 12
+    gen = 0x1F25
+    for shift in range(5, -1, -1):
+        if (val >> (shift + 12)) & 1:
+            val ^= gen << shift
+    return (ver << 12) | val
+
+
+# ISO/IEC 18004 ECC Level M table (Versions 2-16, up to 586 bytes capacity):
+# (ver, total_data_codewords, ec_per_block, b_g1, d_g1, b_g2, d_g2, align_centers)
 _VERSION_SPECS: List[Tuple[int, int, int, int, int, int, int, List[int]]] = [
     (2, 28, 16, 1, 28, 0, 0, [6, 18]),
     (3, 44, 26, 1, 44, 0, 0, [6, 22]),
@@ -56,6 +67,15 @@ _VERSION_SPECS: List[Tuple[int, int, int, int, int, int, int, List[int]]] = [
     (5, 86, 24, 2, 43, 0, 0, [6, 30]),
     (6, 108, 16, 4, 27, 0, 0, [6, 34]),
     (7, 124, 18, 4, 31, 0, 0, [6, 22, 38]),
+    (8, 154, 22, 2, 38, 2, 39, [6, 24, 42]),
+    (9, 182, 22, 3, 36, 2, 37, [6, 26, 46]),
+    (10, 216, 26, 4, 43, 1, 44, [6, 28, 50]),
+    (11, 254, 30, 1, 50, 4, 51, [6, 30, 54]),
+    (12, 290, 22, 6, 36, 2, 37, [6, 32, 58]),
+    (13, 334, 22, 8, 37, 1, 38, [6, 34, 62]),
+    (14, 365, 24, 4, 40, 5, 41, [6, 26, 46, 66]),
+    (15, 415, 24, 5, 41, 5, 42, [6, 26, 48, 70]),
+    (16, 453, 28, 7, 45, 3, 46, [6, 26, 50, 74]),
 ]
 
 
@@ -63,17 +83,18 @@ def _encode_data_codewords(payload: bytes) -> Tuple[int, List[int]]:
     n = len(payload)
     spec = None
     for s in _VERSION_SPECS:
-        # 4-bit mode + 8-bit length + 8*n payload + 4-bit terminator
-        needed_bits = 4 + 8 + n * 8
+        ver = s[0]
+        cci_bits = 8 if ver <= 9 else 16
+        # 4-bit Byte mode + cci_bits + 8*n payload (+ up to 4-bit terminator)
+        needed_bits = 4 + cci_bits + n * 8
         if needed_bits <= s[1] * 8:
             spec = s
             break
     if spec is None:
-        spec = _VERSION_SPECS[-1]
-        payload = payload[: spec[1] - 3]
-        n = len(payload)
+        raise ValueError(f"QR payload too long ({n} bytes; max supported {(_VERSION_SPECS[-1][1] - 3)} bytes).")
 
     ver, total_dc = spec[0], spec[1]
+    cci_bits = 8 if ver <= 9 else 16
     bits: List[int] = []
 
     def push(val: int, width: int) -> None:
@@ -81,7 +102,7 @@ def _encode_data_codewords(payload: bytes) -> Tuple[int, List[int]]:
             bits.append((val >> shift) & 1)
 
     push(0b0100, 4)  # Byte mode
-    push(n, 8)
+    push(n, cci_bits)
     for b in payload:
         push(b, 8)
 
@@ -104,7 +125,7 @@ def _encode_data_codewords(payload: bytes) -> Tuple[int, List[int]]:
         cw.append(pad_bytes[idx % 2])
         idx += 1
 
-    ec_per_block, b_g1, d_g1 = spec[2], spec[3], spec[4]
+    ec_per_block, b_g1, d_g1, b_g2, d_g2 = spec[2], spec[3], spec[4], spec[5], spec[6]
     blocks_data: List[List[int]] = []
     blocks_ec: List[List[int]] = []
     pos = 0
@@ -113,11 +134,18 @@ def _encode_data_codewords(payload: bytes) -> Tuple[int, List[int]]:
         pos += d_g1
         blocks_data.append(blk)
         blocks_ec.append(_rs_encode(blk, ec_per_block))
+    for _ in range(b_g2):
+        blk = cw[pos : pos + d_g2]
+        pos += d_g2
+        blocks_data.append(blk)
+        blocks_ec.append(_rs_encode(blk, ec_per_block))
 
+    max_data_len = max(d_g1, d_g2 if b_g2 > 0 else 0)
     interleaved: List[int] = []
-    for i in range(d_g1):
+    for i in range(max_data_len):
         for blk in blocks_data:
-            interleaved.append(blk[i])
+            if i < len(blk):
+                interleaved.append(blk[i])
     for i in range(ec_per_block):
         for ec in blocks_ec:
             interleaved.append(ec[i])
@@ -183,10 +211,9 @@ def _build_qr_matrix(text: str) -> List[List[int]]:
         reserved[8][size - 1 - i] = True
         reserved[size - 1 - i][8] = True
 
-    # Reserve version info if ver >= 7
+    # Version information blocks (required for versions >= 7)
     if ver >= 7:
-        # 18-bit Golay version info for ver=7 is 0x07C94
-        vbits = 0x07C94
+        vbits = _version_bch(ver)
         for i in range(18):
             bit = (vbits >> i) & 1
             r = i // 3
@@ -218,8 +245,7 @@ def _build_qr_matrix(text: str) -> List[List[int]]:
         upward = not upward
         col -= 2
 
-    # Format info for ECC M (00) + mask 0 (000) -> 5-bit 0b00000 -> BCH + mask 0x5412 = 0x5412
-    # Standard 15-bit format string for ECC M, mask 0: 101010000010010 (MSB..LSB)
+    # Format info for ECC M (00) + mask 0 (000) -> 101010000010010 (MSB..LSB)
     fmt_bits = "101010000010010"
     for i in range(6):
         grid[8][i] = int(fmt_bits[i])

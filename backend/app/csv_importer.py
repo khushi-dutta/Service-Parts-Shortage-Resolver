@@ -116,6 +116,19 @@ def find_csv_sandbox_for_ro(tenant_id: str, ro_id: str) -> Optional[IsolatedCsvS
     return None
 
 
+def find_csv_sandbox_for_lock(tenant_id: str, lock_id: str) -> Optional[IsolatedCsvSandbox]:
+    with _SANDBOX_LOCK:
+        latest_id = _LATEST_SANDBOX_BY_TENANT.get(tenant_id)
+        if latest_id:
+            latest = _SANDBOX_REGISTRY.get((tenant_id, latest_id))
+            if latest and lock_id in latest.lock_ids:
+                return latest
+        for (tid, _), sb in reversed(list(_SANDBOX_REGISTRY.items())):
+            if tid == tenant_id and lock_id in sb.lock_ids:
+                return sb
+    return None
+
+
 def clear_csv_sandboxes(tenant_id: Optional[str] = None) -> None:
     with _SANDBOX_LOCK:
         if tenant_id is None:
@@ -376,6 +389,20 @@ def validate_and_import_dealership_csv(
                 }
                 for t in sdb.query(Technician).filter(Technician.tenant_id == tenant_id).order_by(Technician.id).all()
             ]
+            sandbox_ros = [
+                {
+                    "id": ro.id,
+                    "bay_id": ro.bay_id,
+                    "vehicle": ro.vehicle,
+                    "customer_name": ro.customer_name,
+                    "required_part_id": ro.required_part_id,
+                    "required_cert": ro.required_cert,
+                    "duration_minutes": ro.duration_minutes,
+                    "scheduled_window": ro.scheduled_window,
+                    "status": ro.status,
+                }
+                for ro in sdb.query(RepairOrder).filter(RepairOrder.tenant_id == tenant_id).all()
+            ]
     except Exception:
         sandbox_engine.dispose()
         raise
@@ -412,5 +439,6 @@ def validate_and_import_dealership_csv(
             "stores": sandbox_stores,
             "bays": sandbox_bays,
             "technicians": sandbox_techs,
+            "repair_orders": sandbox_ros,
         },
     }
